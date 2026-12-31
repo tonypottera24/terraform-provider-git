@@ -1,0 +1,37 @@
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/statestore"
+)
+
+type gitProvider struct{}
+
+var _ provider.ProviderWithStateStores = gitProvider{}
+
+func (gitProvider) Metadata(_ context.Context, _ provider.MetadataRequest, r *provider.MetadataResponse) {
+	r.TypeName = "git"
+	r.Version = "0.1.0-dev"
+}
+func (gitProvider) Schema(context.Context, provider.SchemaRequest, *provider.SchemaResponse) {}
+func (gitProvider) Configure(context.Context, provider.ConfigureRequest, *provider.ConfigureResponse) {
+}
+func (gitProvider) Resources(context.Context) []func() resource.Resource       { return nil }
+func (gitProvider) DataSources(context.Context) []func() datasource.DataSource { return nil }
+func (gitProvider) StateStores(context.Context) []func() statestore.StateStore {
+	return []func() statestore.StateStore{func() statestore.StateStore { return &branchStore{} }}
+}
+
+func main() {
+	err := providerserver.Serve(context.Background(), func() provider.Provider { return gitProvider{} },
+		providerserver.ServeOpts{Address: "registry.terraform.io/tonypottera24/git"})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
