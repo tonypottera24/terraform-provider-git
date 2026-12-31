@@ -243,3 +243,54 @@ func TestReadFailureIsNotAnEmptyBranch(t *testing.T) {
 	s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &r)
 	check(t, r.Diagnostics, true)
 }
+
+// A transport error may arrive after receive-pack has updated the branch.
+// Lose the response to an actual push, then exercise both readback outcomes.
+func TestLostPushAcknowledgement(t *testing.T) {
+	remote := repository(t)
+	key := identity(t)
+	s := store(key, "state/recovery")
+	id := acquire(t, s)
+	executable, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("REAL_GIT", executable)
+	t.Setenv("PUSH_LOG", filepath.Join(dir, "pushes"))
+	writeFile(t, filepath.Join(dir, "git"), `#!/bin/sh
+set -eu
+if [ "$1" = push ]; then
+  "$REAL_GIT" "$@"
+  echo pushed >> "$PUSH_LOG"
+  exit 1
+fi
+if [ "$1" = ls-remote ] && [ -e "$PUSH_LOG" ] && [ "${OFFLINE-}" = yes ]; then
+  exit 1
+fi
+exec "$REAL_GIT" "$@"
+`, 0700)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	update(t, s, "confirmed", false)
+	read(t, s, "confirmed")
+	log := os.Getenv("PUSH_LOG")
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OFFLINE", "yes")
+	var response ss.WriteResponse
+	s.Write(t.Context(), ss.WriteRequest{StateID: "default", StateBytes: []byte("unconfirmed")}, &response)
+	check(t, response.Diagnostics, true)
+	tip := runCommand(t, remote, "git", "rev-parse", "state/recovery")
+	if !strings.Contains(response.Diagnostics[0].Detail(), tip) {
+		t.Fatal("the operator needs the exact unconfirmed commit to check recovery")
+	}
+	pushes, err := os.ReadFile(log)
+	if err != nil || string(pushes) != "pushed\n" {
+		t.Fatal("unexpected push count during disconnect")
+	}
+	t.Setenv("OFFLINE", "no")
+	recovered := store(key, "state/recovery")
+	read(t, recovered, "unconfirmed")
+	release(t, recovered, id, false)
+}

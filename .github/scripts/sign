@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Keep the CI keyring isolated and import only the dedicated release key.
+set -euo pipefail
+umask 077
+sums=${1:?checksum file required}
+export GNUPGHOME
+GNUPGHOME=$(mktemp -d)
+trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+fingerprint=$(gpg --batch --show-keys --with-colons .github/release-key.asc | awk -F: '$1 == "fpr" {print $10; exit}')
+[[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]]
+printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+unset GPG_PRIVATE_KEY
+printf '%s\n' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+  --local-user "$fingerprint" --detach-sign --output "$sums.sig" "$sums"
+unset GPG_PASSPHRASE
+gpg --batch --verify "$sums.sig" "$sums"

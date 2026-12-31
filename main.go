@@ -11,13 +11,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/statestore"
 )
 
+// GoReleaser sets version from the release tag.
+var version = "0.1.0-dev"
+
 type gitProvider struct{}
 
 var _ provider.ProviderWithStateStores = gitProvider{}
 
 func (gitProvider) Metadata(_ context.Context, _ provider.MetadataRequest, r *provider.MetadataResponse) {
 	r.TypeName = "git"
-	r.Version = "0.1.0-dev"
+	r.Version = version
 }
 func (gitProvider) Schema(context.Context, provider.SchemaRequest, *provider.SchemaResponse) {}
 func (gitProvider) Configure(context.Context, provider.ConfigureRequest, *provider.ConfigureResponse) {
