@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+
+	"filippo.io/age"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	ss "github.com/hashicorp/terraform-plugin-framework/statestore"
+	"github.com/hashicorp/terraform-plugin-framework/statestore/schema"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+const keyEnv = "TF_GIT_AGE_IDENTITY"
+
+type branchStore struct{ client *client }
+
+var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
+
+// The framework instantiates a store for each RPC. Share lock ownership only
+// within this provider instance, never through a global or a local lock file.
+type client struct {
+	branch
+	key             *age.HybridIdentity
+	mu              sync.Mutex
+	heldID, heldTip string
+}
+
+func (*branchStore) Metadata(_ context.Context, req ss.MetadataRequest, r *ss.MetadataResponse) {
+	r.TypeName = req.ProviderTypeName + "_branch"
+}
+
+func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaResponse) {
+	r.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
+		"branch": schema.StringAttribute{Required: true, Description: "Dedicated state branch, e.g. state/network."},
+		"remote": schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
+	}}
+}
+
+func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r *ss.InitializeResponse) {
+	var cfg struct {
+		Branch types.String `tfsdk:"branch"`
+		Remote types.String `tfsdk:"remote"`
+	}
+	r.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if r.Diagnostics.HasError() {
+		return
+	}
+	remote := cfg.Remote.ValueString()
+	if cfg.Remote.IsNull() {
+		remote = "origin"
+	}
+	b, err := resolve(ctx, remote, cfg.Branch.ValueString())
+	if err != nil {
+		r.Diagnostics.AddError("Invalid Git state configuration", err.Error())
+		return
+	}
+	key, err := age.ParseHybridIdentity(strings.TrimSpace(os.Getenv(keyEnv)))
+	if err != nil {
+		r.Diagnostics.AddError("Missing or invalid age identity", "Supply one native age hybrid secret key via "+keyEnv+".")
+		return
+	}
+	r.StateStoreData = &client{branch: b, key: key}
+}
+
+func (s *branchStore) Configure(_ context.Context, req ss.ConfigureRequest, r *ss.ConfigureResponse) {
+	// Offline schema queries may call Configure before Initialize.
+	if req.StateStoreData == nil {
+		return
+	}
+	var ok bool
+	s.client, ok = req.StateStoreData.(*client)
+	if !ok || s.client == nil {
+		r.Diagnostics.AddError("Git state initialization failed", "Missing state store client.")
+	}
+}
+
+func (*branchStore) GetStates(_ context.Context, _ ss.GetStatesRequest, r *ss.GetStatesResponse) {
+	r.StateIDs = []string{"default"}
+}
+
+func (*branchStore) DeleteState(_ context.Context, _ ss.DeleteStateRequest, r *ss.DeleteStateResponse) {
+	r.Diagnostics.AddError("State deletion is disabled", "The only workspace is default. Manage branch retirement explicitly in Git.")
+}
+
+func (c *client) encrypt(plain []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, c.key.Recipient())
+	if err != nil {
+		return nil, err
+	}
+	if _, err = w.Write(plain); err != nil {
+		return nil, err
+	}
+	if err = w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (c *client) decrypt(data []byte) ([]byte, error) {
+	r, err := age.Decrypt(bytes.NewReader(data), c.key)
+	if err != nil {
+		return nil, errors.New("cannot decrypt state, verify the age identity and branch")
+	}
+	plain, err := io.ReadAll(r)
+	if err != nil {
+		return nil, errors.New("encrypted state is incomplete or corrupt")
+	}
+	return plain, nil
+}
+
+type transaction struct {
+	dir string
+	snapshot
+	info  ss.LockInfo
+	plain []byte
+}
+
+// Validate both files before modifying either. An absent branch is the only
+// case that may start without an encrypted state object.
+func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, fn func(*transaction) error) {
+	if id != "default" {
+		d.AddError("Unsupported workspace", "Use the default workspace and configure a separate branch per state.")
+		return
+	}
+	c := s.client
+	if c == nil {
+		d.AddError("Uninitialized Git state store", "Initialize the provider before accessing state.")
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dir, err := os.MkdirTemp("", "terraform-git-")
+	if err != nil {
+		d.AddError("Cannot create Git working directory", err.Error())
+		return
+	}
+	defer os.RemoveAll(dir)
+	tx := &transaction{dir: dir}
+	if _, err = git(ctx, dir, nil, "init", "--bare", "--quiet"); err == nil {
+		tx.snapshot, err = c.load(ctx, dir)
+	}
+	if err == nil && tx.tip != "" {
+		tx.plain, err = c.decrypt(tx.state)
+	}
+	if err == nil && tx.lock != nil {
+		if json.Unmarshal(tx.lock, &tx.info) != nil || tx.info.ID == "" {
+			err = errors.New("invalid lock metadata, inspect the branch before continuing")
+		}
+	}
+	if err == nil && c.heldID != "" && (tx.info.ID != c.heldID || tx.tip != c.heldTip) {
+		err = errors.New("the lock or branch tip changed since acquisition, refusing a stale operation")
+	}
+	if err == nil {
+		err = fn(tx)
+	}
+	if err != nil {
+		d.AddError("Git state operation failed", err.Error())
+	}
+}
+
+func (s *branchStore) Read(ctx context.Context, req ss.ReadRequest, r *ss.ReadResponse) {
+	s.run(ctx, req.StateID, &r.Diagnostics, func(t *transaction) error {
+		r.StateBytes = t.plain
+		return nil
+	})
+}
+
+// Framework v1.19 uses a shared rand.Rand for lock IDs. Independent
+// provider clients can request IDs concurrently in a single process.
+var lockInfoMu sync.Mutex
+
+func newLockInfo(req ss.LockRequest) ss.LockInfo {
+	lockInfoMu.Lock()
+	defer lockInfoMu.Unlock()
+	return ss.NewLockInfo(req)
+}
+
+func (s *branchStore) Lock(ctx context.Context, req ss.LockRequest, r *ss.LockResponse) {
+	s.run(ctx, req.StateID, &r.Diagnostics, func(t *transaction) error {
+		if t.info.ID != "" {
+			r.Diagnostics.Append(ss.WorkspaceAlreadyLockedDiagnostic(req, t.info))
+			return nil
+		}
+		c := s.client
+		if t.tip == "" {
+			// An initial plan can lock and unlock before any resources exist.
+			// Encrypt an empty snapshot so the branch stays bound to this identity.
+			data, err := c.encrypt(nil)
+			if err != nil {
+				return err
+			}
+			t.state = data
+		}
+		info := newLockInfo(req)
+		// Commit authors identify writers. Avoid publishing local host names.
+		info.Who = ""
+		data, err := json.Marshal(info)
+		if err != nil {
+			return err
+		}
+		t.lock = data
+		tip, err := c.publish(ctx, t.dir, t.snapshot, "Lock Terraform state")
+		if err != nil {
+			return fmt.Errorf("lock attempt %s: %w", info.ID, err)
+		}
+		c.heldID, c.heldTip = info.ID, tip
+		r.LockID = info.ID
+		return nil
+	})
+}
+
+func (s *branchStore) Write(ctx context.Context, req ss.WriteRequest, r *ss.WriteResponse) {
+	s.run(ctx, req.StateID, &r.Diagnostics, func(t *transaction) error {
+		c := s.client
+		if c.heldID == "" {
+			return errors.New("writes require a lock acquired by this client")
+		}
+		if len(req.StateBytes) == 0 {
+			return errors.New("refusing to replace the snapshot with an empty state")
+		}
+		data, err := c.encrypt(req.StateBytes)
+		if err != nil {
+			return err
+		}
+		t.state = data
+		tip, err := c.publish(ctx, t.dir, t.snapshot, "Update Terraform state")
+		if err != nil {
+			return err
+		}
+		c.heldTip = tip
+		return nil
+	})
+}
+
+func (s *branchStore) Unlock(ctx context.Context, req ss.UnlockRequest, r *ss.UnlockResponse) {
+	s.run(ctx, req.StateID, &r.Diagnostics, func(t *transaction) error {
+		// force-unlock runs in a fresh process and must supply the exact remote ID.
+		if req.LockID == "" || req.LockID != t.info.ID {
+			return errors.New("the lock ID does not match an active lock on this branch")
+		}
+		t.lock = nil
+		_, err := s.client.publish(ctx, t.dir, t.snapshot, "Unlock Terraform state")
+		if err == nil {
+			s.client.heldID, s.client.heldTip = "", ""
+		}
+		return err
+	})
+}

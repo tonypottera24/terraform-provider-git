@@ -1,0 +1,50 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  provider:
+    name: Git state provider
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tests use local bare repositories and need no checkout credentials.
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/terraform-archive
+          key: terraform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.terraform-version', '.github/terraform.sha256') }}
+      # The state store protocol requires an alpha CLI. Verify the archive
+      # even on cache hits and keep the locally built provider out of the cache.
+      - name: Install Terraform alpha
+        run: |
+          version=$(cat .terraform-version)
+          archive="terraform_${version}_linux_amd64.zip"
+          mkdir -p "$RUNNER_TEMP/terraform-archive"
+          cd "$RUNNER_TEMP/terraform-archive"
+          if [[ ! -f "$archive" ]]; then
+            curl -fsSLO "https://releases.hashicorp.com/terraform/$version/$archive"
+          fi
+          sha256sum -c "$GITHUB_WORKSPACE/.github/terraform.sha256"
+          unzip -q "$archive" terraform -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check formatting and dependencies
+        run: |
+          test "$(terraform version -json | jq -r .terraform_version)" = "$(cat .terraform-version)"
+          terraform fmt -check -recursive examples
+          test -z "$(gofmt -l .)"
+          go mod tidy -diff
+          go vet ./...
+      - name: Test Git transactions and Terraform CLI
+        env:
+          TF_ACC: "1"
+        run: go test -race -v ./...

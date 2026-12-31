@@ -1,0 +1,7 @@
+.local/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.agekey
+/terraform-provider-git

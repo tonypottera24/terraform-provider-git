@@ -1,0 +1,245 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	ss "github.com/hashicorp/terraform-plugin-framework/statestore"
+)
+
+const testURL = "fixture:state.git"
+
+func runCommand(t *testing.T, dir, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), name, args...)
+	cmd.Dir = dir
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, data)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Exercise the real Git client, upload-pack and receive-pack without
+// requiring accounts, a network listener, or the user's SSH credentials.
+func repository(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
+	runCommand(t, dir, "git", "init", "--bare", "--quiet")
+	runCommand(t, dir, "git", "config", "receive.denyNonFastForwards", "true")
+	script := filepath.Join(t.TempDir(), "transport")
+	writeFile(t, script, `#!/bin/sh
+set -eu
+test -z "${TF_GIT_AGE_IDENTITY-}"
+test "$1" = fixture
+case "$2" in
+  "git-upload-pack 'state.git'") exec git-upload-pack "$TEST_REMOTE" ;;
+  "git-receive-pack 'state.git'") exec git-receive-pack "$TEST_REMOTE" ;;
+  *) exit 1 ;;
+esac
+`, 0700)
+	t.Setenv("GIT_SSH_COMMAND", "\""+script+"\"")
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+	t.Setenv("TEST_REMOTE", dir)
+	return dir
+}
+
+func identity(t *testing.T) *age.HybridIdentity {
+	t.Helper()
+	k, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+func store(key *age.HybridIdentity, name string) *branchStore {
+	return &branchStore{client: &client{branch: branch{url: testURL, ref: "refs/heads/" + name}, key: key}}
+}
+func check(t *testing.T, ds diag.Diagnostics, expectedError bool) {
+	t.Helper()
+	if ds.HasError() != expectedError {
+		t.Fatalf("expected error=%v, got %v", expectedError, ds)
+	}
+}
+
+func acquire(t *testing.T, s *branchStore) string {
+	t.Helper()
+	var r ss.LockResponse
+	s.Lock(t.Context(), ss.LockRequest{StateID: "default", Operation: "apply"}, &r)
+	check(t, r.Diagnostics, false)
+	if r.LockID == "" {
+		t.Fatal("empty lock ID")
+	}
+	return r.LockID
+}
+func release(t *testing.T, s *branchStore, id string, wantErr bool) {
+	t.Helper()
+	var r ss.UnlockResponse
+	s.Unlock(t.Context(), ss.UnlockRequest{StateID: "default", LockID: id}, &r)
+	check(t, r.Diagnostics, wantErr)
+}
+func update(t *testing.T, s *branchStore, value string, wantErr bool) {
+	t.Helper()
+	var r ss.WriteResponse
+	s.Write(t.Context(), ss.WriteRequest{StateID: "default", StateBytes: []byte(value)}, &r)
+	check(t, r.Diagnostics, wantErr)
+}
+func read(t *testing.T, s *branchStore, want string) {
+	t.Helper()
+	var r ss.ReadResponse
+	s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &r)
+	check(t, r.Diagnostics, false)
+	if string(r.StateBytes) != want {
+		t.Fatal("unexpected snapshot")
+	}
+}
+
+func TestIndependentBranchesAndRecovery(t *testing.T) {
+	dir := repository(t)
+	k := identity(t)
+	a, b, other := store(k, "state/a"), store(k, "state/a"), store(k, "state/b")
+	read(t, a, "")
+	update(t, a, "unlocked", true)
+	first := acquire(t, a)
+	update(t, a, "first checkpoint", false)
+	update(t, a, "latest checkpoint", false)
+	var conflict ss.LockResponse
+	b.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &conflict)
+	check(t, conflict.Diagnostics, true)
+	if !strings.Contains(conflict.Diagnostics[0].Detail(), first) {
+		t.Fatal("missing recovery ID")
+	}
+	second := acquire(t, other)
+	update(t, other, "independent", false)
+	release(t, other, second, false)
+	release(t, b, "wrong-id", true)
+	release(t, b, first, false)
+	current := acquire(t, b)
+	update(t, b, "new owner", false)
+	update(t, a, "stale", true)
+	release(t, a, first, true)
+	release(t, b, current, false)
+	read(t, store(k, "state/a"), "new owner")
+	read(t, other, "independent")
+	raw := runCommand(t, dir, "git", "show", "state/a:"+stateFile)
+	if !strings.HasPrefix(raw, "age-encryption.org/v1") || strings.Contains(raw, "new owner") {
+		t.Fatal("expected ciphertext")
+	}
+	var bad ss.LockResponse
+	store(identity(t), "state/a").Lock(t.Context(), ss.LockRequest{StateID: "default"}, &bad)
+	check(t, bad.Diagnostics, true)
+	read(t, b, "new owner")
+}
+
+func TestCompetingInitialLocks(t *testing.T) {
+	repository(t)
+	k := identity(t)
+	ready := make(chan struct{})
+	results := make(chan ss.LockResponse, 2)
+	for range 2 {
+		go func() {
+			<-ready
+			var r ss.LockResponse
+			store(k, "state/race").Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r)
+			results <- r
+		}()
+	}
+	close(ready)
+	x, y := <-results, <-results
+	if x.Diagnostics.HasError() == y.Diagnostics.HasError() {
+		t.Fatalf("expected one winner: %v and %v", x.Diagnostics, y.Diagnostics)
+	}
+	if x.LockID == "" {
+		x = y
+	}
+	release(t, store(k, "state/race"), x.LockID, false)
+}
+
+func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
+	dir := repository(t)
+	wd := t.TempDir()
+	runCommand(t, wd, "git", "init", "-q")
+	s := store(identity(t), "state/bad")
+	for _, tc := range []struct{ name, value string }{{"README", "project source"}, {stateFile, "corrupt state"}} {
+		writeFile(t, filepath.Join(wd, tc.name), tc.value, 0600)
+		runCommand(t, wd, "git", "add", "-A")
+		runCommand(t, wd, "git", "commit", "-qm", "fixture")
+		runCommand(t, wd, "git", "push", dir, "HEAD:refs/heads/state/bad")
+		var r ss.LockResponse
+		s.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r)
+		check(t, r.Diagnostics, true)
+		if runCommand(t, dir, "git", "rev-parse", "state/bad") != runCommand(t, wd, "git", "rev-parse", "HEAD") {
+			t.Fatal("branch was changed")
+		}
+		if err := os.Remove(filepath.Join(wd, tc.name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r ss.ReadResponse
+	s.Read(t.Context(), ss.ReadRequest{StateID: "other"}, &r)
+	check(t, r.Diagnostics, true)
+}
+
+func TestRejectTruncatedSnapshot(t *testing.T) {
+	c := client{key: identity(t)}
+	encrypted, err := c.encrypt(bytes.Repeat([]byte("a"), 100000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := c.decrypt(encrypted[:len(encrypted)-1]); err == nil || data != nil {
+		t.Fatal("released partial plaintext")
+	}
+}
+
+func TestRemoteSelection(t *testing.T) {
+	repository(t)
+	wd := t.TempDir()
+	t.Chdir(wd)
+	runCommand(t, wd, "git", "init", "-q")
+	runCommand(t, wd, "git", "remote", "add", "state", testURL)
+	target, err := resolve(t.Context(), "state", "state/network")
+	if err != nil || target.url != testURL {
+		t.Fatalf("unable to select named remote: %v", err)
+	}
+	for _, invalid := range []string{"", "-f", "../main", "state/demo.lock", "feature:main"} {
+		if _, err := resolve(t.Context(), "state", invalid); err == nil {
+			t.Fatalf("accepted invalid branch %q", invalid)
+		}
+	}
+	runCommand(t, wd, "git", "remote", "set-url", "--push", "state", "fixture:other.git")
+	if _, err := resolve(t.Context(), "state", "state/a"); err == nil {
+		t.Fatal("accepted different push and fetch targets")
+	}
+	runCommand(t, wd, "git", "remote", "add", "origin", "https://example.invalid/state.git")
+	if _, err := resolve(t.Context(), "origin", "state/a"); err == nil {
+		t.Fatal("accepted non-SSH transport")
+	}
+}
+
+func TestReadFailureIsNotAnEmptyBranch(t *testing.T) {
+	repository(t)
+	t.Setenv("TEST_REMOTE", filepath.Join(t.TempDir(), "missing.git"))
+	s := store(identity(t), "state/a")
+	var r ss.ReadResponse
+	s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &r)
+	check(t, r.Diagnostics, true)
+}
