@@ -1,0 +1,22 @@
+version: 2
+project_name: terraform-provider-git
+builds:
+  - binary: '{{ .ProjectName }}_v{{ .Version }}'
+    # Terraform distributes a single executable for each target.
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath, -mod=readonly]
+    ldflags: ['-s -w -X main.version={{ .Version }}']
+    mod_timestamp: '{{ .CommitTimestamp }}'
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+archives:
+  - formats: [zip]
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files: [LICENSE]
+checksum:
+  name_template: '{{ .ProjectName }}_{{ .Version }}_SHA256SUMS'
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: '{{ .ProjectName }}_{{ .Version }}_manifest.json'
+changelog:
+  disable: true

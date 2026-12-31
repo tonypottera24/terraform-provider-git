@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,11 +22,30 @@ func TestTerraform(t *testing.T) {
 	t.Setenv(keyEnv, key.String())
 	dir := t.TempDir()
 	mirror := filepath.Join(dir, "mirror")
-	dest := filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git", "0.1.0-dev", runtime.GOOS+"_"+runtime.GOARCH)
+	base := filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
+	platform := runtime.GOOS + "_" + runtime.GOARCH
+	release := os.Getenv("TF_ACC_RELEASE")
+	dest := base
+	if release == "" {
+		dest = filepath.Join(base, version, platform)
+	}
 	if err := os.MkdirAll(dest, 0700); err != nil {
 		t.Fatal(err)
 	}
-	runCommand(t, ".", "go", "build", "-o", filepath.Join(dest, "terraform-provider-git_v0.1.0-dev"), ".")
+	if release == "" {
+		runCommand(t, ".", "go", "build", "-o", filepath.Join(dest, "terraform-provider-git_v"+version), ".")
+	} else {
+		// Install the exact packed release through Terraform's filesystem mirror.
+		name := "terraform-provider-git_" + release + "_" + platform + ".zip"
+		archive, err := filepath.Abs(filepath.Join("dist", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(archive, filepath.Join(dest, name)); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("testing release archive %s", name)
+	}
 	rc := filepath.Join(dir, "terraform.rc")
 	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+mirror+"\"\n }\n}\n", 0600)
 	t.Setenv("TF_CLI_CONFIG_FILE", rc)
@@ -33,6 +53,14 @@ func TestTerraform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if release != "" {
+		config = bytes.Replace(config, []byte(version), []byte(release), 1)
+	}
+	config = append(config, []byte(`
+output "state_ref" {
+  value = provider::git::branch_ref("state/demo")
+}
+`)...)
 	checkout := func() string {
 		wd := t.TempDir()
 		runCommand(t, wd, "git", "init", "-q")
@@ -45,6 +73,9 @@ func TestTerraform(t *testing.T) {
 	runCommand(t, a, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
 	runCommand(t, a, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
 	b := checkout()
+	if got := runCommand(t, b, "terraform", "output", "-raw", "state_ref"); got != "refs/heads/state/demo" {
+		t.Fatalf("unexpected Git reference: %q", got)
+	}
 	if got := runCommand(t, b, "terraform", "state", "list"); got != "terraform_data.example" {
 		t.Fatalf("unexpected resources: %q", got)
 	}

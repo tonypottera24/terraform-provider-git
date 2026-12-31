@@ -36,6 +36,17 @@ Only the `default` Terraform workspace is supported. Moving a directory does
 not change the configured branch. Changing the remote or branch selects a
 different state. A missing branch starts empty, so verify both before applying.
 
+## Installing a prerelease
+
+For a [Registry](https://registry.terraform.io/providers/tonypottera24/git)
+installation, use the [pinned alpha example](docs/index.md) and set
+`TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`. Prereleases require an explicit
+version. The [branch_ref function](docs/functions/branch_ref.md) returns the
+full reference for a short branch name.
+
+The local example below uses the development version. Keep its filesystem
+mirror separate from Registry installations.
+
 ## Try it locally
 
 Use Go 1.26, Git, the pinned Terraform alpha, and an SSH identity with access
@@ -127,6 +138,33 @@ TF_ACC=1 go test -race -v ./...
 The second command also builds the provider and runs the pinned Terraform CLI
 from `PATH`. Tests use disposable local Git repositories, synthetic identities
 and a transport shim that runs Git's upload and receive programs locally.
+
+## Publishing an alpha
+
+Run the **Test** workflow from the protected `main` branch with an existing
+alpha tag. Both refs must point to the same reviewed commit. For example,
+after verifying the merged revision and updating the version in
+[the Registry docs](docs/index.md), run these commands from a clean,
+up-to-date `main` checkout. Use a new version for every release.
+
+```sh
+tag=v0.1.0-alpha.1
+git tag "$tag"
+git push origin "refs/tags/$tag"
+gh workflow run test.yml --ref main -f tag="$tag"
+```
+
+The workflow packages Linux, macOS and Windows for amd64 and arm64,
+verifies the archives and installs the Linux amd64 ZIP for the Terraform
+acceptance test. The signing job uses the `release` environment, which
+must allow only `main`. Its `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` secrets
+must match the [release public key](.github/release-key.asc). Only that
+job can publish a GitHub prerelease. Never replace a published archive.
+
+For initial [Registry publication](https://developer.hashicorp.com/terraform/registry/providers/publishing),
+add the public key under the publisher's namespace and select the repository.
+Verify that a clean checkout installs the exact signed version without a
+filesystem mirror. Later releases use the Registry webhook.
 
 ## License
 

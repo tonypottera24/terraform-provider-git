@@ -20,14 +20,23 @@ const (
 // or stages files from the user's working tree.
 type branch struct{ url, ref string }
 
-func resolve(ctx context.Context, remote, name string) (branch, error) {
-	b := branch{ref: "refs/heads/" + name}
+func branchRef(ctx context.Context, name string) (string, error) {
 	if name == "" || strings.HasPrefix(name, "-") {
-		return b, errors.New("provide a valid state branch name")
+		return "", errors.New("provide a valid state branch name")
 	}
-	if _, err := git(ctx, "", nil, "check-ref-format", b.ref); err != nil {
-		return b, errors.New("invalid state branch name")
+	ref := "refs/heads/" + name
+	if _, err := git(ctx, "", nil, "check-ref-format", ref); err != nil {
+		return "", errors.New("cannot validate the state branch name with git check-ref-format")
 	}
+	return ref, nil
+}
+
+func resolve(ctx context.Context, remote, name string) (branch, error) {
+	ref, err := branchRef(ctx, name)
+	if err != nil {
+		return branch{}, err
+	}
+	b := branch{ref: ref}
 	if remote == "" || strings.HasPrefix(remote, "-") {
 		return b, errors.New("specify a configured Git remote name")
 	}
