@@ -135,6 +135,8 @@ func TestIndependentBranchesAndRecovery(t *testing.T) {
 	update(t, a, "unlocked", true)
 	first := acquire(t, a)
 	update(t, a, "first checkpoint", false)
+	update(t, a, "", true)
+	read(t, b, "first checkpoint")
 	update(t, a, "latest checkpoint", false)
 	var conflict ss.LockResponse
 	b.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &conflict)
@@ -194,7 +196,20 @@ func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
 	runCommand(t, wd, "git", "init", "-q")
 	s := store(identity(t), "state/bad")
 	writeFile(t, filepath.Join(wd, recipientsFile), string(s.client.manifest), 0600)
-	for _, tc := range []struct{ name, value string }{{"README", "project source"}, {stateFile, "corrupt state"}} {
+	encrypted, err := s.client.encrypt([]byte("valid snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"README", "project source"},
+		{stateFile, ""},
+		{stateFile, "corrupt state"},
+		{lockFile, "{}"},
+		{lockFile, "invalid JSON"},
+	} {
+		if tc.name == lockFile {
+			writeFile(t, filepath.Join(wd, stateFile), string(encrypted), 0600)
+		}
 		writeFile(t, filepath.Join(wd, tc.name), tc.value, 0600)
 		runCommand(t, wd, "git", "add", "-A")
 		runCommand(t, wd, "git", "commit", "-qm", "fixture")
@@ -202,6 +217,14 @@ func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
 		var r ss.LockResponse
 		s.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r)
 		check(t, r.Diagnostics, true)
+		if tc.name == lockFile {
+			var read ss.ReadResponse
+			s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &read)
+			check(t, read.Diagnostics, true)
+			if len(read.StateBytes) != 0 {
+				t.Fatal("returned state under an invalid lock")
+			}
+		}
 		if runCommand(t, dir, "git", "rev-parse", "state/bad") != runCommand(t, wd, "git", "rev-parse", "HEAD") {
 			t.Fatal("branch was changed")
 		}

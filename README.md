@@ -149,14 +149,23 @@ The provider rejects workspace deletion and unexpected files in a state branch.
 
 ## Development
 
+Run `go test -race ./...` for the Go tests alone. To include Terraform CLI
+acceptance tests and reproduce the CI coverage report, put the pinned
+Terraform alpha on `PATH` and run the following commands from the module root.
+
 ```sh
-go test -race ./...
-TF_ACC=1 go test -race -v ./...
+profile=$(mktemp)
+TF_ACC=1 go test -count=1 -race -v -coverprofile="$profile" ./...
+go tool cover -func="$profile"
+rm "$profile"
 ```
 
-The second command also builds the provider and runs the pinned Terraform CLI
-from `PATH`. Tests use disposable local Git repositories, synthetic identities
-and a transport shim that runs Git's upload and receive programs locally.
+CI requires at least 85% statement coverage. The total includes the in-process
+Terraform protocol tests. The separately built provider used by the Terraform
+CLI runs outside that measurement. Failures in either suite fail the job.
+
+Tests use disposable local Git repositories, synthetic identities and a
+transport shim that runs Git's upload and receive programs locally.
 An in-process S3 fixture tests import without cloud credentials.
 
 ## Publishing an alpha

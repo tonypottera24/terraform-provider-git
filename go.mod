@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/aws/smithy-go v1.33.1
 	github.com/hashicorp/terraform-plugin-framework v1.19.0 // Provider protocol and experimental StateStore RPCs.
+	github.com/hashicorp/terraform-plugin-go v0.31.0 // Exercise the provider RPC contract in process.
 	github.com/zalando/go-keyring v0.2.9 // Store individual age identities in the operating system keyring.
 )
 
@@ -35,7 +36,6 @@ require (
 	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-plugin v1.7.0 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
-	github.com/hashicorp/terraform-plugin-go v0.31.0 // indirect
 	github.com/hashicorp/terraform-plugin-log v0.10.0 // indirect
 	github.com/hashicorp/terraform-registry-address v0.4.0 // indirect
 	github.com/hashicorp/terraform-svchost v0.1.1 // indirect

@@ -25,6 +25,12 @@ func TestLocalAndCIIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	runCommand(t, ".", "git", "init", "-q")
+	if _, err := currentIdentity(t.Context()); err == nil {
+		t.Fatal("read an identity without a configured Git account")
+	}
+	if _, err := initIdentity(t.Context()); err == nil {
+		t.Fatal("created an identity without a configured Git account")
+	}
 	runCommand(t, ".", "git", "config", "user.email", "alice@example.invalid")
 	if _, err := currentIdentity(t.Context()); err == nil {
 		t.Fatal("unexpected local identity")
@@ -66,7 +72,16 @@ func TestLocalAndCIIdentity(t *testing.T) {
 	if err := os.Unsetenv(keyEnv); err != nil {
 		t.Fatal(err)
 	}
+	if err := keyring.Set(identityService, "alice@example.invalid", "not-a-valid-identity"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := currentIdentity(t.Context()); err == nil || strings.Contains(err.Error(), "not-a-valid-identity") {
+		t.Fatal("corrupt stored key must fail without exposing it")
+	}
 	keyring.MockInitWithError(errors.New("keyring-diagnostic"))
+	if _, err := currentIdentity(t.Context()); err == nil || strings.Contains(err.Error(), "keyring-diagnostic") {
+		t.Fatal("key lookup must not expose keyring diagnostics")
+	}
 	if _, err := initIdentity(t.Context()); err == nil || strings.Contains(err.Error(), "keyring-diagnostic") {
 		t.Fatal("unavailable keyring must fail without exposing raw diagnostics")
 	}
