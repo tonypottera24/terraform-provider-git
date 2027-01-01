@@ -12,6 +12,9 @@ import (
 
 const (
 	stateFile      = "terraform.tfstate.age"
+	plainStateFile = "terraform.tfstate"
+	emptyStateFile = "terraform.tfstate.empty"
+	emptyMarker    = "empty\n"
 	lockFile       = "terraform.tflock"
 	recipientsFile = ".age-recipients"
 )
@@ -19,7 +22,10 @@ const (
 // Resolve the checkout's remote once. All object operations run in a disposable
 // bare repository, so a provider operation never checks out the state branch
 // or stages files from the user's working tree.
-type branch struct{ url, ref string }
+type branch struct {
+	url, ref  string
+	plaintext bool
+}
 
 func branchRef(ctx context.Context, name string) (string, error) {
 	if name == "" || strings.HasPrefix(name, "-") {
@@ -143,10 +149,22 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 	if err != nil {
 		return s, err
 	}
+	// Select the layout from the caller's configuration, never from remote
+	// files. A mode mismatch or a mixed tree must stop before any write.
+	var marker []byte
+	files := map[string]*[]byte{lockFile: &s.lock}
+	if b.plaintext {
+		files[plainStateFile] = &s.state
+		files[emptyStateFile] = &marker
+	} else {
+		files[stateFile] = &s.state
+		files[recipientsFile] = &s.recipients
+	}
 	for _, entry := range strings.Split(strings.TrimSuffix(string(entries), "\x00"), "\x00") {
 		meta, name, _ := strings.Cut(entry, "\t")
-		if !strings.HasPrefix(meta, "100644 blob ") || (name != stateFile && name != lockFile && name != recipientsFile) {
-			return s, errors.New("unexpected file on Git state branch")
+		dest := files[name]
+		if !strings.HasPrefix(meta, "100644 blob ") || dest == nil {
+			return s, fmt.Errorf("unexpected file on Git state branch, verify the branch and encrypt=%t", !b.plaintext)
 		}
 		data, err := git(ctx, dir, nil, "cat-file", "blob", s.tip+":"+name)
 		if err != nil {
@@ -155,17 +173,14 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 		if len(data) == 0 {
 			return s, errors.New("empty file on Git state branch")
 		}
-		switch name {
-		case stateFile:
-			s.state = data
-		case recipientsFile:
-			s.recipients = data
-		case lockFile:
-			s.lock = data
-		}
+		*dest = data
 	}
-	if s.state == nil {
-		return s, errors.New("encrypted state file missing from existing branch")
+	if marker != nil {
+		if string(marker) != emptyMarker || s.state != nil {
+			return s, errors.New("invalid or conflicting empty state marker")
+		}
+	} else if s.state == nil {
+		return s, errors.New("state file missing from existing branch")
 	}
 	return s, nil
 }
@@ -174,11 +189,20 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 // must match that tip, or require a nonexistent ref on first creation. Never
 // rebase state or retry a write against a different parent.
 func (b branch) publish(ctx context.Context, dir string, s snapshot, message string) (string, error) {
+	name, data := stateFile, s.state
+	if b.plaintext {
+		name = plainStateFile
+		// An initial plan can lock and unlock before any state is written.
+		// Never mistake a truncated or missing file for an intentional empty state.
+		if data == nil {
+			name, data = emptyStateFile, []byte(emptyMarker)
+		}
+	}
 	var tree bytes.Buffer
 	for _, file := range []struct {
 		name string
 		data []byte
-	}{{stateFile, s.state}, {lockFile, s.lock}, {recipientsFile, s.recipients}} {
+	}{{name, data}, {lockFile, s.lock}, {recipientsFile, s.recipients}} {
 		if file.data == nil {
 			continue
 		}

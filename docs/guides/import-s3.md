@@ -5,9 +5,10 @@ page_title: "Import state from S3"
 # Import state from S3
 
 Use `import-s3` once to copy the current version of one S3 state object to
-a **new, private Git branch**. The command preserves the snapshot byte for
-byte, including its lineage, serial, outputs and provider data. It encrypts
-the snapshot in memory and prints the verified Git commit ID on success.
+a **new branch in a private Git repository**. The command preserves the
+snapshot byte for byte, including its lineage, serial, outputs and provider
+data. By default it encrypts the snapshot in memory. On success it prints
+the verified Git commit ID.
 
 !> **Pause all writers before selecting the version.** The importer only
 reads from S3. It checks for a lock but cannot prevent a new
@@ -34,9 +35,22 @@ copy and retired the old configuration.
 - Follow the [installation instructions](../index.md) to install the
   provider and set `$tool` in the new checkout. Remove the S3 backend block
   from that checkout before the first init. Add the Git state store only
-  after import. Keep the existing dependency locks for all other providers. Prepare and review
-  [the recipient list](keys.md) in the new root module. Check that Git
-  can read and write the intended private SSH remote.
+  after import. Keep the existing dependency locks for all other providers.
+  For encrypted state, prepare and review [the recipient list](keys.md) in
+  the new root module. Check that Git can read and write the intended
+  private SSH remote.
+
+## Choose the Git storage format
+
+The examples below use age. To import plaintext, use a [build with the
+encryption option](../index.md#state-store-settings) and skip age setup.
+Append `-encrypt=false` to **both** `import-s3` and `doctor`, and set
+`encrypt = false` in the destination `state_store` block. The flag has no
+effect on S3 permissions, version checks, locks or source encryption.
+
+!> **The first push of a plaintext import exposes all state values to every
+repository reader.** Even a failed post-import check can leave that commit
+in Git history. Verify repository access before starting the import.
 
 ## Copy the snapshot
 
@@ -64,7 +78,7 @@ against the new branch. Even a plan can create an empty state branch.
 
 The importer checks the current object version and lock before reading,
 before publishing and after reading the commit back. One conditional push
-creates the encrypted snapshot and public recipient list together. An
+creates the snapshot and, for encrypted state, its public recipient list. An
 existing branch, even an empty state, stops the import. The command leaves
 the S3 object and its history in place. It copies only the selected current
 snapshot.
@@ -99,8 +113,8 @@ terraform plan -detailed-exitcode
 ```
 
 Compare the resource addresses with the original checkout and require exit code
-0 from the plan. Verify access from a second enrolled identity. Review
-and commit the new configuration, dependency lock and public keys. Only
+0 from the plan. Verify access from a second checkout. Review and commit
+the new configuration, dependency lock and any public recipient list. Only
 resume writers using that revision. Keep the old S3 state protected and
 disable writes through the old configuration.
 
@@ -108,7 +122,7 @@ disable writes through the old configuration.
 
 Keep writers paused. Check the exact remote ref and the S3 version and
 lock. If the command reports a published or unconfirmed commit ID, inspect
-it before retrying. A failed verification can leave a valid encrypted
+it before retrying. A failed verification can leave a valid
 commit on Git. The importer never deletes or overwrites that branch.
 When the source changes, review it again and choose a new, unused branch.
 If Git has already accepted an infrastructure change, reconcile that change

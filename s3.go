@@ -87,24 +87,28 @@ func (s s3Source) importState(ctx context.Context, b branch, k keys) (string, er
 	if err != nil {
 		return "", err
 	}
-	ciphertext, err := k.encryptVerified(plain)
-	if err != nil {
-		return "", err
+	snap := snapshot{state: plain}
+	if !b.plaintext {
+		snap.state, err = k.encryptVerified(plain)
+		if err != nil {
+			return "", err
+		}
+		snap.recipients = k.manifest
 	}
 	if err := s.check(ctx, client); err != nil {
 		return "", err
 	}
 	// An empty parent makes publish require an absent ref on the server.
 	// No intermediate empty state or unlocked framework write is involved.
-	tip, err := b.publish(ctx, dir, snapshot{state: ciphertext, recipients: k.manifest}, "Import Terraform state")
+	tip, err := b.publish(ctx, dir, snap, "Import Terraform state")
 	if err != nil {
 		return "", err
 	}
 	// A failed postcondition must never silently switch writers or roll back
 	// a branch that another operator might already be using.
 	got, err := b.load(ctx, dir)
-	if err != nil || got.tip != tip || got.lock != nil || !bytes.Equal(got.recipients, k.manifest) ||
-		!bytes.Equal(got.state, ciphertext) {
+	if err != nil || got.tip != tip || got.lock != nil || !bytes.Equal(got.recipients, snap.recipients) ||
+		!bytes.Equal(got.state, snap.state) {
 		return "", fmt.Errorf("published %s but could not verify the Git snapshot, keep writers paused and inspect the branch", tip)
 	}
 	if err := s.check(ctx, client); err != nil {

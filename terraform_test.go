@@ -62,20 +62,24 @@ output "state_ref" {
   value = provider::git::branch_ref("state/demo")
 }
 `)...)
-	checkout := func() string {
+	checkout := func(t *testing.T, hcl []byte, publicKeys string) string {
+		t.Helper()
 		wd := t.TempDir()
 		runCommand(t, wd, "git", "init", "-q")
 		runCommand(t, wd, "git", "remote", "add", "origin", testURL)
-		writeFile(t, filepath.Join(wd, "main.tf"), string(config), 0600)
-		writeFile(t, filepath.Join(wd, recipientsFile), recipients(key, teammate), 0600)
+		writeFile(t, filepath.Join(wd, "main.tf"), string(hcl), 0600)
+		if publicKeys != "" {
+			writeFile(t, filepath.Join(wd, recipientsFile), publicKeys, 0600)
+		}
 		runCommand(t, wd, "terraform", "init", "-input=false", "-no-color")
 		return wd
 	}
-	a := checkout()
+	publicKeys := recipients(key, teammate)
+	a := checkout(t, config, publicKeys)
 	runCommand(t, a, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
 	runCommand(t, a, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
 	t.Setenv(keyEnv, teammate.String())
-	b := checkout()
+	b := checkout(t, config, publicKeys)
 	if got := runCommand(t, b, "terraform", "output", "-raw", "state_ref"); got != "refs/heads/state/demo" {
 		t.Fatalf("unexpected Git reference: %q", got)
 	}
@@ -108,9 +112,9 @@ output "state_ref" {
 	if !strings.Contains(diagnosis, runCommand(t, empty, "git", "rev-parse", "state/demo")) {
 		t.Fatal("doctor did not identify the imported commit")
 	}
-	config = bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
+	guarded := bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
     require_existing = true`), 1)
-	imported := checkout()
+	imported := checkout(t, guarded, publicKeys)
 	if got := runCommand(t, imported, "terraform", "state", "pull"); got != source {
 		t.Fatal("import changed the state snapshot or its metadata")
 	}
@@ -130,4 +134,32 @@ output "state_ref" {
 			t.Fatal("plan created a missing branch")
 		}
 	}
+
+	t.Run("plaintext across checkouts", func(t *testing.T) {
+		// No recipients file. A broken local age setting must be irrelevant.
+		remote := repository(t)
+		t.Setenv(keyEnv, "invalid")
+		plaintext := func(hcl []byte) []byte {
+			return bytes.Replace(hcl, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
+    encrypt = false`), 1)
+		}
+		first := checkout(t, plaintext(config), "")
+		runCommand(t, first, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
+		runCommand(t, first, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
+		saved := runCommand(t, first, "terraform", "state", "pull")
+		if got := runCommand(t, remote, "git", "show", "state/demo:"+plainStateFile); got != saved {
+			t.Fatal("Git does not contain the Terraform snapshot")
+		}
+		second := checkout(t, plaintext(guarded), "")
+		if got := runCommand(t, second, "terraform", "state", "pull"); got != saved {
+			t.Fatal("second checkout did not read the same state")
+		}
+		runCommand(t, second, "terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode")
+		if got := runCommand(t, remote, "git", "ls-tree", "--name-only", "state/demo"); got != plainStateFile {
+			t.Fatal("expected only plaintext state after unlock")
+		}
+		if got := runCommand(t, second, tool, "doctor", "-branch", "state/demo", "-encrypt=false"); !strings.Contains(got, "plaintext") || strings.Contains(got, "hello from Git") {
+			t.Fatal("expected a plaintext diagnosis without state content")
+		}
+	})
 }

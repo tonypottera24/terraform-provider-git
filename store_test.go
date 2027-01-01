@@ -88,6 +88,10 @@ func store(key *age.HybridIdentity, name string, others ...*age.HybridIdentity) 
 	}
 	return &branchStore{client: &client{branch: branch{url: testURL, ref: "refs/heads/" + name}, keys: k}}
 }
+func plainStore(name string) *branchStore {
+	return &branchStore{client: &client{branch: branch{url: testURL, ref: "refs/heads/" + name, plaintext: true}}}
+}
+
 func check(t *testing.T, ds diag.Diagnostics, expectedError bool) {
 	t.Helper()
 	if ds.HasError() != expectedError {
@@ -164,18 +168,72 @@ func TestIndependentBranchesAndRecovery(t *testing.T) {
 	store(identity(t), "state/a").Lock(t.Context(), ss.LockRequest{StateID: "default"}, &bad)
 	check(t, bad.Diagnostics, true)
 	read(t, b, "new owner")
+	var r ss.ReadResponse
+	b.Read(t.Context(), ss.ReadRequest{StateID: "other"}, &r)
+	check(t, r.Diagnostics, true)
+}
+
+func TestBranchEncryptionMismatch(t *testing.T) {
+	dir := repository(t)
+	key := identity(t)
+	for _, tc := range []struct {
+		name         string
+		owner, other *branchStore
+	}{
+		{"encrypted", store(key, "encrypted"), plainStore("encrypted")},
+		{"plain", plainStore("plain"), store(key, "plain")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := acquire(t, tc.owner)
+			update(t, tc.owner, testState, false)
+			head := func() string { return runCommand(t, dir, "git", "rev-parse", tc.name) }
+			before := head()
+			release(t, tc.other, id, true)
+			if before != head() {
+				t.Fatal("wrong mode changed a locked branch")
+			}
+			release(t, tc.owner, id, false)
+			before = head()
+			var r ss.ReadResponse
+			tc.other.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &r)
+			check(t, r.Diagnostics, true)
+			if len(r.StateBytes) != 0 {
+				t.Fatal("wrong mode returned state")
+			}
+			var lock ss.LockResponse
+			tc.other.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &lock)
+			check(t, lock.Diagnostics, true)
+			if lock.LockID != "" || before != head() {
+				t.Fatal("wrong mode changed the branch")
+			}
+			read(t, tc.owner, testState)
+		})
+	}
 }
 
 func TestCompetingInitialLocks(t *testing.T) {
-	repository(t)
 	k := identity(t)
+	encrypted := func() *branchStore { return store(k, "state/race") }
+	plaintext := func() *branchStore { return plainStore("state/race") }
+	t.Run("encrypted", func(t *testing.T) { compete(t, encrypted, encrypted) })
+	t.Run("plaintext", func(t *testing.T) { compete(t, plaintext, plaintext) })
+	t.Run("different modes", func(t *testing.T) { compete(t, encrypted, plaintext) })
+}
+
+func compete(t *testing.T, first, second func() *branchStore) {
+	t.Helper()
+	repository(t)
+	type attempt struct {
+		ss.LockResponse
+		reopen func() *branchStore
+	}
 	ready := make(chan struct{})
-	results := make(chan ss.LockResponse, 2)
-	for range 2 {
+	results := make(chan attempt, 2)
+	for _, open := range []func() *branchStore{first, second} {
 		go func() {
 			<-ready
-			var r ss.LockResponse
-			store(k, "state/race").Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r)
+			r := attempt{reopen: open}
+			open().Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r.LockResponse)
 			results <- r
 		}()
 	}
@@ -184,57 +242,74 @@ func TestCompetingInitialLocks(t *testing.T) {
 	if x.Diagnostics.HasError() == y.Diagnostics.HasError() {
 		t.Fatalf("expected one winner: %v and %v", x.Diagnostics, y.Diagnostics)
 	}
-	if x.LockID == "" {
-		x = y
+	if x.Diagnostics.HasError() {
+		x, y = y, x
 	}
-	release(t, store(k, "state/race"), x.LockID, false)
+	if x.LockID == "" || y.LockID != "" {
+		t.Fatal("only the winner should receive a lock ID")
+	}
+	release(t, x.reopen(), x.LockID, false)
+	read(t, x.reopen(), "")
 }
 
 func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
-	dir := repository(t)
-	wd := t.TempDir()
-	runCommand(t, wd, "git", "init", "-q")
 	s := store(identity(t), "state/bad")
-	writeFile(t, filepath.Join(wd, recipientsFile), string(s.client.manifest), 0600)
+	manifest := string(s.client.manifest)
 	encrypted, err := s.client.encrypt([]byte("valid snapshot"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, value string }{
-		{"README", "project source"},
-		{stateFile, ""},
-		{stateFile, "corrupt state"},
-		{lockFile, "{}"},
-		{lockFile, "invalid JSON"},
-	} {
-		if tc.name == lockFile {
-			writeFile(t, filepath.Join(wd, stateFile), string(encrypted), 0600)
+	t.Run("encrypted", func(t *testing.T) {
+		rejectSnapshots(t, s, []map[string]string{
+			{recipientsFile: manifest, "README": "project source"},
+			{recipientsFile: manifest, stateFile: ""},
+			{recipientsFile: manifest, stateFile: "corrupt state"},
+			{recipientsFile: manifest, stateFile: string(encrypted), lockFile: "{}"},
+			{recipientsFile: manifest, stateFile: string(encrypted), lockFile: "invalid JSON"},
+		})
+	})
+	t.Run("plaintext", func(t *testing.T) {
+		rejectSnapshots(t, plainStore("state/bad"), []map[string]string{
+			{plainStateFile: ""},
+			{emptyStateFile: "corrupt"},
+			{emptyStateFile: emptyMarker, plainStateFile: testState},
+			{recipientsFile: "unexpected", plainStateFile: testState},
+			{stateFile: "unexpected", plainStateFile: testState},
+			{plainStateFile: testState, lockFile: "{}"},
+		})
+	})
+}
+
+func rejectSnapshots(t *testing.T, s *branchStore, snapshots []map[string]string) {
+	t.Helper()
+	dir := repository(t)
+	wd := t.TempDir()
+	runCommand(t, wd, "git", "init", "-q")
+	for i, files := range snapshots {
+		for name, value := range files {
+			writeFile(t, filepath.Join(wd, name), value, 0600)
 		}
-		writeFile(t, filepath.Join(wd, tc.name), tc.value, 0600)
 		runCommand(t, wd, "git", "add", "-A")
 		runCommand(t, wd, "git", "commit", "-qm", "fixture")
-		runCommand(t, wd, "git", "push", dir, "HEAD:refs/heads/state/bad")
+		runCommand(t, wd, "git", "push", dir, "HEAD:"+s.client.ref)
 		var r ss.LockResponse
 		s.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r)
 		check(t, r.Diagnostics, true)
-		if tc.name == lockFile {
-			var read ss.ReadResponse
-			s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &read)
-			check(t, read.Diagnostics, true)
-			if len(read.StateBytes) != 0 {
-				t.Fatal("returned state under an invalid lock")
+		var read ss.ReadResponse
+		s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &read)
+		check(t, read.Diagnostics, true)
+		if len(read.StateBytes) != 0 {
+			t.Fatalf("returned state from invalid snapshot %d", i)
+		}
+		if runCommand(t, dir, "git", "rev-parse", s.client.ref) != runCommand(t, wd, "git", "rev-parse", "HEAD") {
+			t.Fatalf("changed the branch with invalid snapshot %d", i)
+		}
+		for name := range files {
+			if err := os.Remove(filepath.Join(wd, name)); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if runCommand(t, dir, "git", "rev-parse", "state/bad") != runCommand(t, wd, "git", "rev-parse", "HEAD") {
-			t.Fatal("branch was changed")
-		}
-		if err := os.Remove(filepath.Join(wd, tc.name)); err != nil {
-			t.Fatal(err)
-		}
 	}
-	var r ss.ReadResponse
-	s.Read(t.Context(), ss.ReadRequest{StateID: "other"}, &r)
-	check(t, r.Diagnostics, true)
 }
 
 func TestRejectTruncatedSnapshot(t *testing.T) {

@@ -38,6 +38,7 @@ func (*branchStore) Metadata(_ context.Context, req ss.MetadataRequest, r *ss.Me
 
 func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaResponse) {
 	r.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
+		"encrypt":          schema.BoolAttribute{Optional: true, Description: "Encrypt snapshots with age (default true). Set false to commit plaintext state and sensitive values to Git history."},
 		"require_existing": schema.BoolAttribute{Optional: true, Description: "Require the remote branch to exist. Defaults to false."},
 		"branch":           schema.StringAttribute{Required: true, Description: "Dedicated state branch, e.g. state/network."},
 		"remote":           schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
@@ -46,12 +47,17 @@ func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaRe
 
 func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r *ss.InitializeResponse) {
 	var cfg struct {
+		Encrypt         types.Bool   `tfsdk:"encrypt"`
 		RequireExisting types.Bool   `tfsdk:"require_existing"`
 		Branch          types.String `tfsdk:"branch"`
 		Remote          types.String `tfsdk:"remote"`
 	}
 	r.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if r.Diagnostics.HasError() {
+		return
+	}
+	if cfg.Encrypt.IsUnknown() {
+		r.Diagnostics.AddError("Invalid Git state configuration", "encrypt must be known before accessing state.")
 		return
 	}
 	if cfg.RequireExisting.IsUnknown() {
@@ -67,7 +73,9 @@ func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r 
 		r.Diagnostics.AddError("Invalid Git state configuration", err.Error())
 		return
 	}
-	k, err := loadKeys(ctx)
+	// Only an explicit false can turn encryption off. Missing keys must fail closed.
+	b.plaintext = !cfg.Encrypt.IsNull() && !cfg.Encrypt.ValueBool()
+	k, err := b.stateKeys(ctx)
 	if err != nil {
 		r.Diagnostics.AddError("Invalid Git state encryption settings", err.Error())
 		return
@@ -165,16 +173,20 @@ func (c *client) inspect(ctx context.Context, dir string) (*transaction, error) 
 		}
 		return tx, nil
 	}
-	// A stale checkout must never restore removed recipients or drop a new member.
-	if s.recipients == nil {
-		return nil, errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
-	}
-	if !bytes.Equal(s.recipients, c.manifest) {
-		return nil, errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
-	}
-	tx.plain, err = decrypt(s.state, c.key)
-	if err != nil {
-		return nil, err
+	if c.plaintext {
+		tx.plain = s.state
+	} else {
+		// A stale checkout must never restore removed recipients or drop a new member.
+		if s.recipients == nil {
+			return nil, errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
+		}
+		if !bytes.Equal(s.recipients, c.manifest) {
+			return nil, errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
+		}
+		tx.plain, err = decrypt(s.state, c.key)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if s.lock != nil && (json.Unmarshal(s.lock, &tx.info) != nil || tx.info.ID == "") {
 		return nil, errors.New("invalid lock metadata, inspect the branch before continuing")
@@ -236,7 +248,7 @@ func (s *branchStore) Lock(ctx context.Context, req ss.LockRequest, r *ss.LockRe
 			return nil
 		}
 		c := s.client
-		if t.tip == "" {
+		if t.tip == "" && !c.plaintext {
 			// An initial plan can lock and unlock before any resources exist.
 			// Bind even an empty snapshot to the initial recipient list.
 			data, err := c.encrypt(nil)
@@ -273,11 +285,14 @@ func (s *branchStore) Write(ctx context.Context, req ss.WriteRequest, r *ss.Writ
 		if len(req.StateBytes) == 0 {
 			return errors.New("refusing to replace the snapshot with an empty state")
 		}
-		data, err := c.encrypt(req.StateBytes)
-		if err != nil {
-			return err
+		t.state = req.StateBytes
+		if !c.plaintext {
+			data, err := c.encrypt(req.StateBytes)
+			if err != nil {
+				return err
+			}
+			t.state = data
 		}
-		t.state = data
 		tip, err := c.publish(ctx, t.dir, t.snapshot, "Update Terraform state")
 		if err != nil {
 			return err

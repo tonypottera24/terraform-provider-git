@@ -38,6 +38,11 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	var expect string
 	requiresTip := args[0] == "migrate" || args[0] == "rekey"
 	usage := "usage: " + args[0] + " -branch NAME [-remote NAME]"
+	encrypt := true
+	if args[0] == "import-s3" || args[0] == "doctor" {
+		flags.BoolVar(&encrypt, "encrypt", true, "use age encryption")
+		usage += " [-encrypt=false]"
+	}
 	if args[0] == "import-s3" {
 		flags.StringVar(&source.bucket, "bucket", "", "S3 bucket")
 		flags.StringVar(&source.key, "key", "", "state object key")
@@ -61,7 +66,8 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	k, err := loadKeys(ctx)
+	b.plaintext = !encrypt
+	k, err := b.stateKeys(ctx)
 	if err != nil {
 		return err
 	}
@@ -113,7 +119,11 @@ func doctor(ctx context.Context, b branch, k keys, out io.Writer) error {
 	if err := validateSnapshot(tx.plain); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Git state at %s: recipients match, Terraform v4 snapshot decrypted, unlocked\n", tx.tip)
+	status := "recipients match, Terraform v4 snapshot decrypted"
+	if b.plaintext {
+		status = "plaintext Terraform v4 snapshot"
+	}
+	_, err = fmt.Fprintf(out, "Git state at %s: %s, unlocked\n", tx.tip, status)
 	return err
 }
 
