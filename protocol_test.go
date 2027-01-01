@@ -85,13 +85,23 @@ func TestBranchStoreProtocol(t *testing.T) {
 	t.Setenv(keyEnv, "invalid")
 	configure(config, keyError)
 	t.Setenv(keyEnv, key.String())
+	const guarded = `{"branch":"state/protocol","remote":null,"require_existing":true}`
+	configure(guarded, "")
+	attempt := &rpc.LockStateRequest{TypeName: "git_branch", StateID: "default", Operation: "plan"}
+	blocked, err := s.LockState(ctx, attempt)
+	if err != nil || blocked.LockID != "" || len(blocked.Diagnostics) != 1 || blocked.Diagnostics[0].Severity != rpc.DiagnosticSeverityError {
+		t.Fatalf("expected a missing branch error, got %v, %v", blocked, err)
+	}
+	if runCommand(t, remote, "git", "for-each-ref", "refs/heads") != "" {
+		t.Fatal("guarded lock created a branch")
+	}
 	configure(config, "")
 
 	states, err := s.GetStates(ctx, &rpc.GetStatesRequest{TypeName: "git_branch"})
 	if err != nil || len(states.Diagnostics) != 0 || !slices.Equal(states.StateIDs, []string{"default"}) {
 		t.Fatalf("expected only the default workspace: %v, %v", states, err)
 	}
-	lock, err := s.LockState(ctx, &rpc.LockStateRequest{TypeName: "git_branch", StateID: "default", Operation: "plan"})
+	lock, err := s.LockState(ctx, attempt)
 	if err != nil || len(lock.Diagnostics) != 0 || lock.LockID == "" {
 		t.Fatalf("lock through default remote failed: %v, %v", lock, err)
 	}

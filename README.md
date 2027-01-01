@@ -7,7 +7,7 @@ wrapper, a local HTTP server, or a hosting service API.
 **Experimental.** Use a disposable private repository for evaluation. This
 provider requires Terraform's [pluggable state storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
 The tested CLI is [1.17.0-alpha20260827](https://releases.hashicorp.com/terraform/1.17.0-alpha20260827/).
-Terraform 1.17.2 stable cannot load this block. The development build is
+Terraform 1.17.3 stable cannot load this block. The development build is
 installed locally from source.
 
 ```hcl
@@ -38,10 +38,14 @@ can open an existing state branch.
 
 Only the `default` Terraform workspace is supported. Moving a directory does
 not change the configured branch. Changing the remote or branch selects a
-different state. A missing branch starts empty, so verify both before applying.
+different state. For an imported or established branch, set
+`require_existing = true` inside `state_store` to reject a missing branch.
+[Check the existing snapshot](docs/index.md#check-an-existing-branch)
+with `doctor` before running Terraform.
 
 ## Import from S3
 
+[Compare Git and S3](docs/guides/compare-s3.md) before planning a move.
 The [S3 import guide](docs/guides/import-s3.md) covers a one-time, read-only
 copy to an unused Git branch. Pause writers first. The `import-s3` command
 requires the current S3 version ID, checks the native lock file and preserves
@@ -112,8 +116,8 @@ A plan that acquires a lock adds commits even if no resources change.
 
 ## State and locks
 
-- The first lock creates an independent branch with an encrypted empty
-  snapshot. Each lock, checkpoint and unlock appends a commit. The provider
+- By default, the first lock creates an independent branch with an encrypted
+  empty snapshot. Each lock, checkpoint and unlock appends a commit. The provider
   uses a temporary bare Git repository and keeps plaintext state in memory.
 - The branch contains an encrypted snapshot, a sorted copy of the public
   keys without comments, and, while locked, a
@@ -136,8 +140,10 @@ A plan that acquires a lock adds commits even if no resources change.
 
 ## Recovery
 
-Leave Terraform locking enabled. An apply with `-lock=false` can change real
-resources before the provider rejects the state write. Locks have no timeout.
+Leave Terraform locking enabled. A lock conflict can fail immediately
+even with `-lock-timeout` on the pinned Terraform alpha. An apply with
+`-lock=false` can change real resources before the provider rejects the
+state write. Locks do not expire.
 After a crash, verify the branch, confirm the original process has stopped and
 inspect the recorded lock ID before using `terraform force-unlock LOCK_ID`.
 A forced unlock cannot cancel a running apply.
@@ -177,7 +183,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.3
+tag=v0.1.0-alpha.4
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"

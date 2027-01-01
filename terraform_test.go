@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -103,9 +104,30 @@ output "state_ref" {
 	tool := filepath.Join(b, ".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, "terraform-provider-git_v"+pin)
 	runCommand(t, b, tool, "import-s3", "-branch", "state/demo", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed")
 	t.Setenv(keyEnv, key.String())
+	diagnosis := runCommand(t, b, tool, "doctor", "-branch", "state/demo")
+	if !strings.Contains(diagnosis, runCommand(t, empty, "git", "rev-parse", "state/demo")) {
+		t.Fatal("doctor did not identify the imported commit")
+	}
+	config = bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
+    require_existing = true`), 1)
 	imported := checkout()
 	if got := runCommand(t, imported, "terraform", "state", "pull"); got != source {
 		t.Fatal("import changed the state snapshot or its metadata")
 	}
 	runCommand(t, imported, "terraform", "plan", "-input=false", "-detailed-exitcode", "-no-color")
+
+	// Simulate a missing branch after successful initialization. Even an
+	// unlocked read must not turn a missing snapshot into an empty plan.
+	missing := repository(t)
+	for _, lock := range []string{"true", "false"} {
+		cmd := exec.CommandContext(t.Context(), "terraform", "plan", "-input=false", "-lock="+lock, "-no-color")
+		cmd.Dir = imported
+		out, err := cmd.CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("required Git state branch")) {
+			t.Fatalf("expected missing branch error with -lock=%s", lock)
+		}
+		if runCommand(t, missing, "git", "for-each-ref") != "" {
+			t.Fatal("plan created a missing branch")
+		}
+	}
 }

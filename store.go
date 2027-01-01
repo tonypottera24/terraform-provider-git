@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"filippo.io/age"
@@ -26,6 +27,7 @@ var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
 type client struct {
 	branch
 	keys
+	requireExisting bool
 	mu              sync.Mutex
 	heldID, heldTip string
 }
@@ -36,18 +38,24 @@ func (*branchStore) Metadata(_ context.Context, req ss.MetadataRequest, r *ss.Me
 
 func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaResponse) {
 	r.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"branch": schema.StringAttribute{Required: true, Description: "Dedicated state branch, e.g. state/network."},
-		"remote": schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
+		"require_existing": schema.BoolAttribute{Optional: true, Description: "Require the remote branch to exist. Defaults to false."},
+		"branch":           schema.StringAttribute{Required: true, Description: "Dedicated state branch, e.g. state/network."},
+		"remote":           schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
 	}}
 }
 
 func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r *ss.InitializeResponse) {
 	var cfg struct {
-		Branch types.String `tfsdk:"branch"`
-		Remote types.String `tfsdk:"remote"`
+		RequireExisting types.Bool   `tfsdk:"require_existing"`
+		Branch          types.String `tfsdk:"branch"`
+		Remote          types.String `tfsdk:"remote"`
 	}
 	r.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if r.Diagnostics.HasError() {
+		return
+	}
+	if cfg.RequireExisting.IsUnknown() {
+		r.Diagnostics.AddError("Invalid Git state configuration", "require_existing must be known before accessing state.")
 		return
 	}
 	remote := cfg.Remote.ValueString()
@@ -64,7 +72,7 @@ func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r 
 		r.Diagnostics.AddError("Invalid Git state encryption settings", err.Error())
 		return
 	}
-	r.StateStoreData = &client{branch: b, keys: k}
+	r.StateStoreData = &client{branch: b, keys: k, requireExisting: cfg.RequireExisting.ValueBool()}
 }
 
 func (s *branchStore) Configure(_ context.Context, req ss.ConfigureRequest, r *ss.ConfigureResponse) {
@@ -114,6 +122,28 @@ func decrypt(data []byte, key *age.HybridIdentity) ([]byte, error) {
 	return plain, nil
 }
 
+// Check the state envelope only. Keep the original bytes for import because
+// re-encoding the snapshot can lose metadata.
+func validateSnapshot(data []byte) error {
+	var state struct {
+		Version          int                        `json:"version"`
+		TerraformVersion string                     `json:"terraform_version"`
+		Lineage          string                     `json:"lineage"`
+		Serial           *uint64                    `json:"serial"`
+		Outputs          map[string]json.RawMessage `json:"outputs"`
+		Resources        []json.RawMessage          `json:"resources"`
+		Backend          json.RawMessage            `json:"backend"`
+		StateStore       json.RawMessage            `json:"state_store"`
+	}
+	if json.Unmarshal(data, &state) != nil || state.Version != 4 ||
+		strings.TrimSpace(state.TerraformVersion) == "" || strings.TrimSpace(state.Lineage) == "" ||
+		state.Serial == nil || state.Outputs == nil || state.Resources == nil ||
+		state.Backend != nil || state.StateStore != nil {
+		return errors.New("expected a Terraform v4 state snapshot with lineage and serial")
+	}
+	return nil
+}
+
 type transaction struct {
 	dir string
 	snapshot
@@ -121,8 +151,37 @@ type transaction struct {
 	plain []byte
 }
 
-// Validate both files before modifying either. An absent branch is the only
-// case that may start without an encrypted state object.
+// Inspect the fetched snapshot on each operation. A branch can disappear
+// after initialization, including between reading state and taking a lock.
+func (c *client) inspect(ctx context.Context, dir string) (*transaction, error) {
+	s, err := c.load(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	tx := &transaction{dir: dir, snapshot: s}
+	if s.tip == "" {
+		if c.requireExisting {
+			return nil, errors.New("required Git state branch does not exist, verify the remote and branch")
+		}
+		return tx, nil
+	}
+	// A stale checkout must never restore removed recipients or drop a new member.
+	if s.recipients == nil {
+		return nil, errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
+	}
+	if !bytes.Equal(s.recipients, c.manifest) {
+		return nil, errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
+	}
+	tx.plain, err = decrypt(s.state, c.key)
+	if err != nil {
+		return nil, err
+	}
+	if s.lock != nil && (json.Unmarshal(s.lock, &tx.info) != nil || tx.info.ID == "") {
+		return nil, errors.New("invalid lock metadata, inspect the branch before continuing")
+	}
+	return tx, nil
+}
+
 func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, fn func(*transaction) error) {
 	if id != "default" {
 		d.AddError("Unsupported workspace", "Use the default workspace and configure a separate branch per state.")
@@ -141,25 +200,7 @@ func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, f
 		return
 	}
 	defer os.RemoveAll(dir)
-	tx := &transaction{dir: dir}
-	tx.snapshot, err = c.load(ctx, dir)
-	if err == nil && tx.tip != "" {
-		// Encrypt only to the reviewed local list. A stale checkout must never
-		// restore removed recipients or drop a new member on the next write.
-		switch {
-		case tx.recipients == nil:
-			err = errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
-		case !bytes.Equal(tx.recipients, c.manifest):
-			err = errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
-		default:
-			tx.plain, err = decrypt(tx.state, c.key)
-		}
-	}
-	if err == nil && tx.lock != nil {
-		if json.Unmarshal(tx.lock, &tx.info) != nil || tx.info.ID == "" {
-			err = errors.New("invalid lock metadata, inspect the branch before continuing")
-		}
-	}
+	tx, err := c.inspect(ctx, dir)
 	if err == nil && c.heldID != "" && (tx.info.ID != c.heldID || tx.tip != c.heldTip) {
 		err = errors.New("the lock or branch tip changed since acquisition, refusing a stale operation")
 	}

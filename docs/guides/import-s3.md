@@ -78,20 +78,27 @@ import command exactly. The remote defaults to
 ```hcl
 state_store "git_branch" {
   provider "git" {}
-  remote = "states"
-  branch = "state/network"
+  remote           = "states"
+  branch           = "state/network"
+  require_existing = true
 }
 ```
 
 ```sh
-git ls-remote --refs states refs/heads/state/network
+"$tool" doctor -remote states -branch state/network
+```
+
+Compare the commit reported by `doctor` with the commit printed by
+`import-s3`. Stop if they differ. If they match, initialize the checkout
+and verify the imported state.
+
+```sh
 terraform init
 terraform state list
 terraform plan -detailed-exitcode
 ```
 
-Check the remote commit against the printed ID before planning. Compare
-the resource addresses with the original checkout and require exit code
+Compare the resource addresses with the original checkout and require exit code
 0 from the plan. Verify access from a second enrolled identity. Review
 and commit the new configuration, dependency lock and public keys. Only
 resume writers using that revision. Keep the old S3 state protected and
