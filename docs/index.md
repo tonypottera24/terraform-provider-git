@@ -22,10 +22,8 @@ Git branch. Routine state operations use Git over SSH.
 ## Install the provider
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
-Check the host key and configure your Git author and committer. This example
-uses the default encryption mode. Each device and CI runner uses a separate
-native age hybrid key. For an existing alpha.1
-branch, follow the [migration guide](guides/keys.md) before running Terraform
+Check the host key and configure your Git author and committer. For an existing
+alpha.1 branch, follow the [migration guide](guides/keys.md) before running Terraform
 against the stored state. For a new root, start with only the provider
 requirement in `main.tf`. This lets Terraform create the dependency lock
 file before it needs to trust a provider with state.
@@ -35,7 +33,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.4"
+      version = "0.1.0-alpha.5"
     }
   }
 }
@@ -48,8 +46,19 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.4/linux_amd64/terraform-provider-git_v0.1.0-alpha.4
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.5/linux_amd64/terraform-provider-git_v0.1.0-alpha.5
 git config --get user.email
+```
+
+Review and commit `.terraform.lock.hcl`. Choose the branch format before
+the first plan. For plaintext, skip key setup and go directly to
+[Configure a new state branch](#configure-a-new-state-branch).
+
+### Set up keys for encrypted state
+
+The default mode uses a separate age hybrid key for each device and CI runner.
+
+```sh
 "$tool" key init >> .age-recipients
 ```
 
@@ -57,17 +66,32 @@ Run `key init` once for each Git email on the device. It saves the private
 key in the OS keyring and prints only the public key. If you already have
 a key, use `key public` instead. Review and commit `.age-recipients` in the
 root module. Add the public keys of teammates and a recovery identity
-before the first plan. Commit the reviewed `.terraform.lock.hcl` for CI.
+before the first plan.
 See [Manage state keys](guides/keys.md) for membership changes and recovery.
 
 ## Configure a new state branch
 
-Add this block **inside** the existing `terraform` block.
+Add **one** of the following blocks inside the existing `terraform` block.
+For the default encrypted mode, use a branch with the recipients you prepared.
 
 ```hcl
 state_store "git_branch" {
   provider "git" {}
   branch = "state/demo"
+}
+```
+
+!> **Plaintext exposes all state values, including secrets, to anyone who
+can read the repository and its history.** Use a new branch in a private
+repository only if every reader may see those values.
+
+For plaintext without age keys, use this block.
+
+```hcl
+state_store "git_branch" {
+  provider "git" {}
+  branch  = "state/demo-plain"
+  encrypt = false
 }
 ```
 
@@ -96,16 +120,13 @@ terraform state list
   `origin`. Its fetch and push URLs must be identical and use SSH.
 * `encrypt` (optional, boolean) defaults to `true`. The provider encrypts
   state with age before handing it to Git. Setting `false` stores plaintext
-  and skips all age key setup. The alpha.4 release only supports the default
-  behavior and rejects this argument. See the [development example](https://github.com/tonypottera24/terraform-provider-git#choose-encryption-before-the-first-plan).
+  and skips all age key setup. The option is available from 0.1.0-alpha.5.
 * `require_existing` (optional, boolean) defaults to `false`. Set it to
   `true` for an existing branch to stop state operations if the branch
   is missing. By default a missing branch starts with empty state.
 
-!> **With `encrypt = false`, every repository reader can see sensitive
-values in `terraform.tfstate` and earlier commits.** Choose the mode before
-the first lock or import. A mode mismatch stops the operation. There is no
-in-place conversion.
+Choose the mode before the first lock or import. A mode mismatch stops
+the operation. There is no in-place conversion.
 
 Keep locking enabled. A lock and each state update add commits, including
 during plans. Both modes expose lock metadata and Git history. Encrypted
@@ -128,9 +149,12 @@ step. The command uses the supplied flags and defaults to
 "$tool" doctor -remote origin -branch state/demo
 ```
 
-For a plaintext branch, use a build that supports `encrypt` and append
-`-encrypt=false` to the command. Keep `encrypt = false` in HCL when adding
-`require_existing` as well.
+For the plaintext example, run the following command. Keep
+`encrypt = false` in HCL when adding `require_existing` as well.
+
+```sh
+"$tool" doctor -remote origin -branch state/demo-plain -encrypt=false
+```
 
 On success, the command prints the inspected commit ID and exits with code
 0. It checks SSH read access, the Terraform v4 snapshot structure and lock
@@ -140,7 +164,7 @@ snapshot, a mode or recipient mismatch, or a lock.
 It never pushes, acquires a lock or prints state values. A successful check
 does not establish push permission or reserve the branch.
 
-Compare the commit with the one you expect. For an established branch,
+Compare the commit with the one you expect. For the encrypted example,
 update the existing `state_store` block inside `terraform`.
 
 ```hcl

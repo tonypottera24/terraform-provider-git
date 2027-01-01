@@ -46,9 +46,9 @@ with `doctor` before running Terraform.
 ## Choose encryption before the first plan
 
 Omit `encrypt` or set it to `true` to use age. Missing keys stop the operation.
-To use Git permissions alone, build the [development version](#try-it-locally)
+To use Git permissions alone, [install the provider](docs/index.md#install-the-provider)
 and use this block inside `terraform` with an unused branch in a private
-repository. The `encrypt` option and CLI flag are unavailable in alpha.4.
+repository. The `encrypt` option and CLI flag require 0.1.0-alpha.5 or later.
 
 ```hcl
 state_store "git_branch" {
@@ -214,7 +214,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.4
+tag=v0.1.0-alpha.5
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"

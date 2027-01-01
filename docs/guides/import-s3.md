@@ -42,8 +42,8 @@ copy and retired the old configuration.
 
 ## Choose the Git storage format
 
-The examples below use age. To import plaintext, use a [build with the
-encryption option](../index.md#state-store-settings) and skip age setup.
+The examples below use age. To [import plaintext](../index.md#configure-a-new-state-branch),
+install 0.1.0-alpha.5 or later and skip age setup.
 Append `-encrypt=false` to **both** `import-s3` and `doctor`, and set
 `encrypt = false` in the destination `state_store` block. The flag has no
 effect on S3 permissions, version checks, locks or source encryption.
