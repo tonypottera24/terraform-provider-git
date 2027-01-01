@@ -1,8 +1,10 @@
 # Git provider
 
-Use `git_branch` to keep one encrypted Terraform state on a dedicated Git
-branch over SSH. Terraform invokes the provider directly. The Git host only
-needs to support fetching and conditional pushes.
+Store encrypted Terraform state in Git branches with native state locking.
+No HTTP server or hosting service API required.
+
+The `git_branch` state store keeps one state per dedicated branch over SSH.
+The Git host only needs to support fetching and conditional pushes.
 
 !> **Experimental.** Use a disposable private repository. This state store
 requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terraform/1.17.0-alpha20260827/)
