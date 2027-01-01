@@ -40,6 +40,14 @@ Only the `default` Terraform workspace is supported. Moving a directory does
 not change the configured branch. Changing the remote or branch selects a
 different state. A missing branch starts empty, so verify both before applying.
 
+## Import from S3
+
+The [S3 import guide](docs/guides/import-s3.md) covers a one-time, read-only
+copy to an unused Git branch. Pause writers first. The `import-s3` command
+requires the current S3 version ID, checks the native lock file and preserves
+the exact snapshot, including lineage and serial. It uses the AWS SDK for
+this command only. After cutover, Terraform reads and writes state through Git.
+
 ## Installing a prerelease
 
 For a [Registry](https://registry.terraform.io/providers/tonypottera24/git)
@@ -149,6 +157,7 @@ TF_ACC=1 go test -race -v ./...
 The second command also builds the provider and runs the pinned Terraform CLI
 from `PATH`. Tests use disposable local Git repositories, synthetic identities
 and a transport shim that runs Git's upload and receive programs locally.
+An in-process S3 fixture tests import without cloud credentials.
 
 ## Publishing an alpha
 
@@ -159,7 +168,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.2
+tag=v0.1.0-alpha.3
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"

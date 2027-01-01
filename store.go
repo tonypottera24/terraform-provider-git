@@ -135,16 +135,14 @@ func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, f
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	dir, err := os.MkdirTemp("", "terraform-git-")
+	dir, err := bareRepository(ctx)
 	if err != nil {
 		d.AddError("Cannot create Git working directory", err.Error())
 		return
 	}
 	defer os.RemoveAll(dir)
 	tx := &transaction{dir: dir}
-	if _, err = git(ctx, dir, nil, "init", "--bare", "--quiet"); err == nil {
-		tx.snapshot, err = c.load(ctx, dir)
-	}
+	tx.snapshot, err = c.load(ctx, dir)
 	if err == nil && tx.tip != "" {
 		// Encrypt only to the reviewed local list. A stale checkout must never
 		// restore removed recipients or drop a new member on the next write.

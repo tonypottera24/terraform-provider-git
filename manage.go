@@ -34,9 +34,27 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 	remote := flags.String("remote", "origin", "Git remote name")
 	name := flags.String("branch", "", "short state branch name")
-	expect := flags.String("expect", "", "reviewed tip commit ID")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *name == "" || *expect == "" {
-		return errors.New("usage: " + args[0] + " -branch NAME -expect FULL_COMMIT_ID [-remote NAME]")
+	var source s3Source
+	var expect string
+	usage := "usage: " + args[0] + " -branch NAME [-remote NAME]"
+	if args[0] == "import-s3" {
+		flags.StringVar(&source.bucket, "bucket", "", "S3 bucket")
+		flags.StringVar(&source.key, "key", "", "state object key")
+		flags.StringVar(&source.version, "version-id", "", "reviewed S3 object version")
+		usage += " -bucket BUCKET -key KEY -version-id VERSION_ID"
+	} else {
+		flags.StringVar(&expect, "expect", "", "reviewed tip commit ID")
+		usage += " -expect FULL_COMMIT_ID"
+	}
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *name == "" {
+		return errors.New(usage)
+	}
+	if args[0] == "import-s3" {
+		if source.bucket == "" || source.key == "" || source.version == "" || source.version == "null" {
+			return errors.New(usage + " (requires a non-null version ID)")
+		}
+	} else if expect == "" {
+		return errors.New(usage)
 	}
 	b, err := resolve(ctx, *remote, *name)
 	if err != nil {
@@ -46,17 +64,22 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var previous *age.HybridIdentity
-	if args[0] == "migrate" {
-		previous, err = envIdentity(previousKeyEnv)
-		if err != nil {
-			return err
+	var tip string
+	if args[0] == "import-s3" {
+		tip, err = source.importState(ctx, b, k)
+	} else {
+		var previous *age.HybridIdentity
+		if args[0] == "migrate" {
+			previous, err = envIdentity(previousKeyEnv)
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(k.manifest, []byte(previous.Recipient().String())) {
+				return errors.New("remove the old shared identity from the new recipient list")
+			}
 		}
-		if bytes.Contains(k.manifest, []byte(previous.Recipient().String())) {
-			return errors.New("remove the old shared identity from the new recipient list")
-		}
+		tip, err = b.rekey(ctx, expect, k, previous)
 	}
-	tip, err := b.rekey(ctx, *expect, k, previous)
 	if err != nil {
 		return err
 	}
@@ -67,14 +90,11 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 // One conditional push replaces both the ciphertext and recipient list.
 // A competing lock or update changes the parent and invalidates this push.
 func (b branch) rekey(ctx context.Context, expect string, k keys, previous *age.HybridIdentity) (string, error) {
-	dir, err := os.MkdirTemp("", "terraform-git-")
+	dir, err := bareRepository(ctx)
 	if err != nil {
-		return "", errors.New("cannot create Git working directory")
-	}
-	defer os.RemoveAll(dir)
-	if _, err := git(ctx, dir, nil, "init", "--bare", "--quiet"); err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(dir)
 	s, err := b.load(ctx, dir)
 	if err != nil {
 		return "", err
@@ -107,14 +127,22 @@ func (b branch) rekey(ctx context.Context, expect string, k keys, previous *age.
 	if err != nil {
 		return "", err
 	}
-	s.state, err = k.encrypt(plain)
+	s.state, err = k.encryptVerified(plain)
 	if err != nil {
 		return "", err
 	}
-	check, err := decrypt(s.state, k.key)
-	if err != nil || !bytes.Equal(check, plain) {
-		return "", errors.New("could not verify re-encrypted state")
-	}
 	s.recipients = k.manifest
 	return b.publish(ctx, dir, s, "Update Terraform state recipients")
+}
+
+func (k keys) encryptVerified(plain []byte) ([]byte, error) {
+	ciphertext, err := k.encrypt(plain)
+	if err != nil {
+		return nil, err
+	}
+	check, err := decrypt(ciphertext, k.key)
+	if err != nil || !bytes.Equal(check, plain) {
+		return nil, errors.New("could not verify encrypted state")
+	}
+	return ciphertext, nil
 }

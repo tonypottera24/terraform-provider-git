@@ -71,6 +71,8 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 		k, _, _ := strings.Cut(s, "=")
 		// Environment names are case-insensitive on Windows.
 		switch strings.ToUpper(k) {
+		case "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN":
+			continue
 		case keyEnv, previousKeyEnv, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_ALLOW_PROTOCOL":
 			continue
 		}
@@ -85,6 +87,18 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 		return nil, fmt.Errorf("git %s failed: %w", args[0], err)
 	}
 	return stdout.Bytes(), nil
+}
+
+func bareRepository(ctx context.Context) (string, error) {
+	dir, err := os.MkdirTemp("", "terraform-git-")
+	if err != nil {
+		return "", errors.New("cannot create Git working directory")
+	}
+	if _, err := git(ctx, dir, nil, "init", "--bare", "--quiet"); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }
 
 type snapshot struct {

@@ -90,4 +90,22 @@ output "state_ref" {
 	if strings.Contains(runCommand(t, remote, "git", "show", "state/demo:"+stateFile), "hello from Git") {
 		t.Fatal("state is visible in Git")
 	}
+
+	// Import this Terraform-generated snapshot into a fresh Git repository.
+	// Both local builds and release ZIPs must expose the management command.
+	source := runCommand(t, b, "terraform", "state", "pull")
+	empty := repository(t)
+	serveSource(t, "success", b, empty, "state/demo", source)
+	pin := version
+	if release != "" {
+		pin = release
+	}
+	tool := filepath.Join(b, ".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, "terraform-provider-git_v"+pin)
+	runCommand(t, b, tool, "import-s3", "-branch", "state/demo", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed")
+	t.Setenv(keyEnv, key.String())
+	imported := checkout()
+	if got := runCommand(t, imported, "terraform", "state", "pull"); got != source {
+		t.Fatal("import changed the state snapshot or its metadata")
+	}
+	runCommand(t, imported, "terraform", "plan", "-input=false", "-detailed-exitcode", "-no-color")
 }
