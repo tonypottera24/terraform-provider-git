@@ -4,6 +4,9 @@ page_title: "Manage state keys"
 
 # Manage state keys
 
+This guide applies to encrypted branches. For [plaintext branches](../index.md#state-store-settings),
+skip key setup. The `migrate` and `rekey` commands only operate on encrypted state.
+
 Git uses SSH for repository access. Each person, device, and CI environment
 uses a separate [age hybrid identity](https://age-encryption.org/) to decrypt
 state. Anyone with an enrolled private key and a copy of the ciphertext can

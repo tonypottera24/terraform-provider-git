@@ -1,6 +1,6 @@
 # Git provider
 
-Store encrypted Terraform state in Git branches with native state locking.
+Store Terraform state in Git branches with native locking and encryption by default.
 No HTTP server or hosting service API required.
 
 The `git_branch` state store keeps one state per dedicated branch over SSH.
@@ -22,8 +22,9 @@ Git branch. Routine state operations use Git over SSH.
 ## Install the provider
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
-Check the host key and configure your Git author and committer. Each person
-and CI runner uses a separate native age hybrid key. For an existing alpha.1
+Check the host key and configure your Git author and committer. This example
+uses the default encryption mode. Each device and CI runner uses a separate
+native age hybrid key. For an existing alpha.1
 branch, follow the [migration guide](guides/keys.md) before running Terraform
 against the stored state. For a new root, start with only the provider
 requirement in `main.tf`. This lets Terraform create the dependency lock
@@ -93,15 +94,23 @@ terraform state list
   branch per root module. Only the `default` workspace is supported.
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Its fetch and push URLs must be identical and use SSH.
+* `encrypt` (optional, boolean) defaults to `true`. The provider encrypts
+  state with age before handing it to Git. Setting `false` stores plaintext
+  and skips all age key setup. The alpha.4 release only supports the default
+  behavior and rejects this argument. See the [development example](https://github.com/tonypottera24/terraform-provider-git#choose-encryption-before-the-first-plan).
 * `require_existing` (optional, boolean) defaults to `false`. Set it to
   `true` for an existing branch to stop state operations if the branch
   is missing. By default a missing branch starts with empty state.
 
-Keep locking enabled. A lock and each state update add
-commits, including during plans. The branch stores ciphertext and exposes
-the public recipient list, lock metadata and Git history to readers.
-Protect it against deletion and history rewrites, and restrict write
-access to trusted operators.
+!> **With `encrypt = false`, every repository reader can see sensitive
+values in `terraform.tfstate` and earlier commits.** Choose the mode before
+the first lock or import. A mode mismatch stops the operation. There is no
+in-place conversion.
+
+Keep locking enabled. A lock and each state update add commits, including
+during plans. Both modes expose lock metadata and Git history. Encrypted
+branches also expose the public recipient list. Protect the branch against
+deletion and history rewrites, and restrict write access to trusted operators.
 
 If an operation stops while holding the lock, confirm that it has exited
 before using `terraform force-unlock LOCK_ID`. See the
@@ -119,10 +128,15 @@ step. The command uses the supplied flags and defaults to
 "$tool" doctor -remote origin -branch state/demo
 ```
 
+For a plaintext branch, use a build that supports `encrypt` and append
+`-encrypt=false` to the command. Keep `encrypt = false` in HCL when adding
+`require_existing` as well.
+
 On success, the command prints the inspected commit ID and exits with code
-0. It checks SSH read access, recipient membership, decryption, the Terraform
-v4 snapshot structure and lock status. It exits with code 1 for a missing
-branch, an empty or unreadable snapshot, mismatched recipients or a lock.
+0. It checks SSH read access, the Terraform v4 snapshot structure and lock
+status. For encrypted branches, it also checks recipient membership and
+decryption. It exits with code 1 for a missing branch, an empty or unreadable
+snapshot, a mode or recipient mismatch, or a lock.
 It never pushes, acquires a lock or prints state values. A successful check
 does not establish push permission or reserve the branch.
 

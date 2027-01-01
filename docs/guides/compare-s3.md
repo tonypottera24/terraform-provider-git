@@ -17,11 +17,51 @@ with `TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`.
 | --- | --- | --- |
 | Select a state | A bucket and key identify the default workspace. Named workspaces use separate keys. | A remote and a dedicated branch identify one state. Each branch supports only `default`. |
 | Start a new state | Terraform can initialize a missing workspace. | The first lock can create a branch. Set `require_existing = true` after provisioning or importing it. |
-| Control access | AWS permissions apply to objects and prefixes. S3 supports server-side encryption with KMS. | Git permissions control repository access. Each reader needs an enrolled age identity. Branch names, recipients and commit history remain visible. |
+| Control access | AWS permissions apply to objects and prefixes. | Git controls repository access. Encrypted state also requires an enrolled age identity. With plaintext state, every repository reader can read the snapshot and its history. |
+| Choose encryption | `encrypt` controls a request for server-side encryption. Amazon S3 applies bucket defaults even when the option is off. | `encrypt` controls client-side age encryption. It defaults to `true`. Setting it to `false` stores plaintext in Git. |
 | Acquire a lock | Enable `use_lockfile` for conditional creation of a separate lock object. | A conditional push commits the lock on the state branch. An unlocked client cannot write. A plan can add commits even with no resource changes. |
 | Resolve contention | Terraform can retry a recognized lock conflict until the CLI timeout. | A conflicting lock can fail immediately on the tested alpha. Keep locking enabled and retry after the current operation finishes. |
-| Recover a snapshot | HashiCorp recommends enabling S3 versioning. | Retain Git history and historical decryption keys. An older commit alone cannot restore infrastructure. There is no automated restore command. |
+| Recover a snapshot | HashiCorp recommends enabling S3 versioning. | Retain Git history and any historical decryption keys. An older commit alone cannot restore infrastructure. There is no automated restore command. |
 | Check an existing state | Check the object version and lock using AWS tools. | Run `doctor` for a read-only check. Compare the reported commit with the one you intended to use. |
+
+## What `encrypt` controls
+
+Terraform's S3 client uses the setting when writing the
+[state object](https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/remote-state/s3/client.go#L216-L227)
+and [lock object](https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/remote-state/s3/client.go#L369-L380).
+With `encrypt = false`, the client omits that request. Amazon S3 still
+[encrypts new objects by default](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingServerSideEncryption.html).
+Check other S3-compatible services separately.
+
+Git always transports state over SSH. By default the provider encrypts the
+snapshot locally and publishes the public recipients alongside it. Lock
+metadata and commit history remain visible. With `encrypt = false` the
+snapshot itself is readable, including any secrets. Changing the setting
+cannot convert a branch or remove plaintext from its history. See the
+[version and setup requirements](../index.md#state-store-settings).
+
+## Map the S3 settings
+
+This inventory covers the 45 top-level attributes in the
+[Terraform 1.17.2 S3 schema](https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/remote-state/s3/backend.go#L56-L295),
+including deprecated names. Nested objects count once. The comparison
+covers normal state operations. The one-time importer uses the AWS SDK
+separately and does not read the S3 backend block.
+
+| S3 attributes | Corresponding Git behavior or limitation |
+| --- | --- |
+| `bucket`, `key` | Select a configured SSH `remote` and dedicated `branch`. |
+| `workspace_key_prefix` | Only the default workspace is supported. Use separate branches for separate states. |
+| `encrypt` | Same option name, different protection and defaults. See above. |
+| `kms_key_id`, `sse_customer_key` | No KMS or customer-provided S3 key option. The encrypted format uses age recipients. |
+| `use_lockfile`, `dynamodb_table` | Git locking is built in. Writes require lock ownership. No DynamoDB integration. |
+| `acl`, `allowed_account_ids`, `forbidden_account_ids` | Set repository permissions at the Git host. No account allowlist or denylist. `require_existing` checks branch existence only. |
+| `access_key`, `secret_key`, `token`, `profile`, `shared_config_files`, `shared_credentials_file`, `shared_credentials_files`, `assume_role`, `assume_role_with_web_identity` | Git uses the local SSH configuration. AWS credentials and roles do not apply. |
+| `region`, `sts_region`, `endpoint`, `endpoints`, `iam_endpoint`, `sts_endpoint`, `dynamodb_endpoint`, `ec2_metadata_service_endpoint`, `ec2_metadata_service_endpoint_mode` | The Git remote selects the host. No AWS region or service endpoints. |
+| `force_path_style`, `use_path_style`, `use_fips_endpoint`, `use_dualstack_endpoint` | These AWS endpoint and bucket addressing settings do not apply to SSH. |
+| `custom_ca_bundle`, `http_proxy`, `https_proxy`, `no_proxy`, `insecure` | Configure host verification and network routing in SSH. No HTTP transport options. |
+| `skip_credentials_validation`, `skip_requesting_account_id`, `skip_metadata_api_check`, `skip_region_validation`, `skip_s3_checksum` | AWS validation switches do not apply. Git operations check the branch format and expected remote commit. |
+| `retry_mode`, `max_retries` | No configurable SDK retries. A failed conditional update cannot be retried against a different parent. |
 
 ## Plan a cutover
 
@@ -33,7 +73,7 @@ verification is complete.
 
 Use separate private repositories when teams need different Git access.
 Protect the branch against deletion and history rewrites while permitting
-ordinary pushes. Keep an independent recovery identity. Test recovery
+ordinary pushes. For encrypted state, keep an independent recovery identity. Test recovery
 and measure plan time and repository growth with representative snapshots
 before relying on a large state.
 

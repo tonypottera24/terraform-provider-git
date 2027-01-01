@@ -80,6 +80,8 @@ func TestBranchStoreProtocol(t *testing.T) {
 	configure(`{"branch":"state/protocol","remote":""}`, "Invalid Git state configuration")
 	const keyError = "Invalid Git state encryption settings"
 	configure(config, keyError)
+	configure(`{"branch":"state/protocol","remote":null,"encrypt":true}`, keyError)
+	configure(`{"branch":"state/protocol","remote":null,"encrypt":null}`, keyError)
 	key := identity(t)
 	writeFile(t, recipientsFile, recipients(key), 0600)
 	t.Setenv(keyEnv, "invalid")

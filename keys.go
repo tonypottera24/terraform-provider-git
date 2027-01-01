@@ -25,7 +25,10 @@ type keys struct {
 	manifest   []byte
 }
 
-func loadKeys(ctx context.Context) (keys, error) {
+func (b branch) stateKeys(ctx context.Context) (keys, error) {
+	if b.plaintext {
+		return keys{}, nil
+	}
 	data, err := os.ReadFile(recipientsFile)
 	if err != nil {
 		return keys{}, errors.New("cannot read .age-recipients in the Terraform root")

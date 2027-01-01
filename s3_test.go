@@ -25,7 +25,7 @@ const testState = `{
 func TestImportS3(t *testing.T) {
 	const name = "state/from-s3"
 	for _, scenario := range []string{
-		"success", "missing version", "wrong version", "locked", "lock access denied",
+		"success", "plaintext", "missing version", "wrong version", "locked", "lock access denied",
 		"change during get", "truncated", "malformed", "lock before push",
 		"change after push", "competing writer",
 	} {
@@ -36,8 +36,10 @@ func TestImportS3(t *testing.T) {
 			runCommand(t, wd, "git", "init", "-q")
 			runCommand(t, wd, "git", "remote", "add", "states", testURL)
 			operator, teammate := identity(t), identity(t)
-			writeFile(t, filepath.Join(wd, recipientsFile), recipients(operator, teammate), 0600)
-			t.Setenv(keyEnv, operator.String())
+			if scenario != "plaintext" {
+				writeFile(t, filepath.Join(wd, recipientsFile), recipients(operator, teammate), 0600)
+				t.Setenv(keyEnv, operator.String())
+			}
 			var competingTip string
 			if scenario == "competing writer" {
 				runCommand(t, wd, "git", "commit", "--allow-empty", "-qm", "competing state")
@@ -45,6 +47,9 @@ func TestImportS3(t *testing.T) {
 			}
 			serveSource(t, scenario, wd, remote, name, testState)
 			args := []string{"import-s3", "-branch", name, "-remote", "states", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed"}
+			if scenario == "plaintext" {
+				args = append(args, "-encrypt=false")
+			}
 			var out bytes.Buffer
 			if scenario == "success" {
 				for _, v := range []string{"", "null"} {
@@ -57,7 +62,7 @@ func TestImportS3(t *testing.T) {
 			}
 			err := manage(t.Context(), args, &out)
 			tip := runCommand(t, remote, "git", "for-each-ref", "--format=%(objectname)", "refs/heads/"+name)
-			if scenario != "success" {
+			if scenario != "success" && scenario != "plaintext" {
 				if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "fixture-value") {
 					t.Fatalf("expected a safe failure: %v", err)
 				}
@@ -76,8 +81,14 @@ func TestImportS3(t *testing.T) {
 			if err != nil || tip == "" || out.String() != tip+"\n" {
 				t.Fatalf("expected the published commit only: %v", err)
 			}
-			read(t, store(teammate, name, operator), testState)
-			if runCommand(t, remote, "git", "ls-tree", "--name-only", name) != recipientsFile+"\n"+stateFile {
+			wantFiles := recipientsFile + "\n" + stateFile
+			if scenario == "plaintext" {
+				wantFiles = plainStateFile
+				read(t, plainStore(name), testState)
+			} else {
+				read(t, store(teammate, name, operator), testState)
+			}
+			if runCommand(t, remote, "git", "ls-tree", "--name-only", name) != wantFiles {
 				t.Fatal("unexpected file or lock on imported branch")
 			}
 			out.Reset()

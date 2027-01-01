@@ -1,8 +1,8 @@
 # Terraform Git state store
 
-Store one encrypted Terraform state per Git branch over SSH. Terraform calls the
-provider directly. You can run `terraform init`, `plan` and `apply` without a
-wrapper, a local HTTP server, or a hosting service API.
+Store one Terraform state per Git branch over SSH. Snapshots are encrypted
+by default. Terraform calls the provider directly. You can run `terraform init`,
+`plan` and `apply` without a wrapper, a local HTTP server, or a hosting service API.
 
 **Experimental.** Use a disposable private repository for evaluation. This
 provider requires Terraform's [pluggable state storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
@@ -30,7 +30,7 @@ Set `branch` to a dedicated short branch name for each root module.
 The optional `remote` selects a Git remote in the checkout and defaults to
 `origin`. Use a separate remote such as `states` for a private state repository.
 
-Each person and CI job uses its own [age](https://age-encryption.org/)
+By default, each device and CI job uses its own [age](https://age-encryption.org/)
 hybrid identity. Commit the public keys in `.age-recipients` beside the
 root module. See [key setup and membership changes](docs/guides/keys.md).
 **Upgrading from alpha.1 requires a one-time migration** before Terraform
@@ -42,6 +42,34 @@ different state. For an imported or established branch, set
 `require_existing = true` inside `state_store` to reject a missing branch.
 [Check the existing snapshot](docs/index.md#check-an-existing-branch)
 with `doctor` before running Terraform.
+
+## Choose encryption before the first plan
+
+Omit `encrypt` or set it to `true` to use age. Missing keys stop the operation.
+To use Git permissions alone, build the [development version](#try-it-locally)
+and use this block inside `terraform` with an unused branch in a private
+repository. The `encrypt` option and CLI flag are unavailable in alpha.4.
+
+```hcl
+state_store "git_branch" {
+  provider "git" {}
+  branch  = "state/demo-plain"
+  encrypt = false
+}
+```
+
+**Anyone who can read the repository can read the entire state, including
+sensitive values, in Git history.** Clones and backups can retain copies.
+Use this mode only if every repository reader may see those values.
+
+Skip `key init` and `.age-recipients` in both checkouts. Each device can use
+its own SSH key. Plans that lock state still need push access. Pass
+`-encrypt=false` separately to `doctor` and `import-s3`. They do not read
+the HCL setting.
+
+The first lock or import establishes the branch format. A different setting
+on an existing branch stops the operation. Changing the flag cannot convert
+existing snapshots or erase earlier commits.
 
 ## Import from S3
 
@@ -92,7 +120,8 @@ export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 Copy [the example](examples/basic/main.tf) into a **separate private Git
 checkout** with a writable SSH `origin`. Do not run it against this public
 repository. The example uses the built-in `terraform_data` resource and needs
-no cloud account. In the example directory, check `git config user.email`.
+no cloud account. The following steps use the default encryption setting.
+In the example directory, check `git config user.email`.
 For a new account, run `key init` once. For an existing account, use
 `key public` to retrieve its public key. Start with a new state branch and
 an empty project directory apart from the example.
@@ -116,13 +145,15 @@ A plan that acquires a lock adds commits even if no resources change.
 
 ## State and locks
 
-- By default, the first lock creates an independent branch with an encrypted
-  empty snapshot. Each lock, checkpoint and unlock appends a commit. The provider
-  uses a temporary bare Git repository and keeps plaintext state in memory.
-- The branch contains an encrypted snapshot, a sorted copy of the public
-  keys without comments, and, while locked, a
-  `terraform.tflock` file with a lock ID, operation and timestamp. Git history
+- By default the first lock creates an independent branch. Each lock,
+  checkpoint and unlock appends a commit. While locked, the branch contains
+  `terraform.tflock` with a lock ID, operation and timestamp. Git history
   also exposes author metadata and approximate snapshot sizes.
+- With encryption enabled, the provider encrypts the snapshot in memory.
+  Git stores `terraform.tfstate.age` and a sorted copy of the public keys.
+  With `encrypt = false`, Git stores `terraform.tfstate.empty` until the
+  first write replaces it with `terraform.tfstate`. The temporary bare
+  repository on disk also contains the plaintext Git objects.
 - Each update builds a direct child of the observed commit and [checks the
   expected remote tip](https://git-scm.com/docs/git-push).
   Competing clients cannot both publish children of the same tip. A client
@@ -133,10 +164,10 @@ A plan that acquires a lock adds commits even if no resources change.
   branch deletion and history rewrites, and allow ordinary direct updates.
   Exclude state branches from deployment triggers. Branches in one repository
   share access permissions. Anyone with write access could alter stored data.
-- Enroll an independent recovery recipient before relying on a new branch.
-  Losing all enrolled private keys makes state unrecoverable. Keep secrets
-  out of HCL and Git. Treat saved plans,
-  crash files and recovery state as sensitive even when the remote is encrypted.
+- Enroll an independent recovery recipient for each encrypted branch.
+  Losing all enrolled private keys makes encrypted state unrecoverable.
+  Treat saved plans, crash files and recovery state as sensitive even when
+  the remote is encrypted.
 
 ## Recovery
 
