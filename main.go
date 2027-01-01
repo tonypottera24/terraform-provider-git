@@ -36,7 +36,7 @@ func (gitProvider) StateStores(context.Context) []func() statestore.StateStore {
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "key", "rekey", "migrate":
+		case "key", "rekey", "migrate", "import-s3":
 			if err := manage(context.Background(), os.Args[1:], os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)

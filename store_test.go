@@ -51,6 +51,7 @@ func repository(t *testing.T) string {
 set -eu
 test -z "${TF_GIT_AGE_IDENTITY-}"
 test -z "${TF_GIT_PREVIOUS_AGE_IDENTITY-}"
+test -z "${AWS_SECRET_ACCESS_KEY-}${AWS_SESSION_TOKEN-}${AWS_ACCESS_KEY_ID-}"
 test "$1" = fixture
 case "$2" in
   "git-upload-pack 'state.git'") exec git-upload-pack "$TEST_REMOTE" ;;

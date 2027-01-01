@@ -11,6 +11,12 @@ requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terrafo
 and the [pluggable storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
 The Terraform 1.17.2 stable CLI cannot parse the block.
 
+## Moving from S3
+
+Follow [Import state from S3](guides/import-s3.md) before the first plan.
+The one-time command requires a versioned state object and an unused
+Git branch. Routine state operations use Git over SSH.
+
 ## Install the provider
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
@@ -26,7 +32,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.2"
+      version = "0.1.0-alpha.3"
     }
   }
 }
@@ -39,7 +45,7 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.2/linux_amd64/terraform-provider-git_v0.1.0-alpha.2
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.3/linux_amd64/terraform-provider-git_v0.1.0-alpha.3
 git config --get user.email
 "$tool" key init >> .age-recipients
 ```
