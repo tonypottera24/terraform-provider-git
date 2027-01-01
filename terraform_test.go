@@ -16,7 +16,7 @@ func TestTerraform(t *testing.T) {
 		t.Skip("set TF_ACC=1 with the pinned Terraform alpha on PATH")
 	}
 	remote := repository(t)
-	key := identity(t)
+	key, teammate := identity(t), identity(t)
 	t.Setenv("TF_ENABLE_PLUGGABLE_STATE_STORAGE", "1")
 	t.Setenv("CHECKPOINT_DISABLE", "1")
 	t.Setenv(keyEnv, key.String())
@@ -66,12 +66,14 @@ output "state_ref" {
 		runCommand(t, wd, "git", "init", "-q")
 		runCommand(t, wd, "git", "remote", "add", "origin", testURL)
 		writeFile(t, filepath.Join(wd, "main.tf"), string(config), 0600)
+		writeFile(t, filepath.Join(wd, recipientsFile), recipients(key, teammate), 0600)
 		runCommand(t, wd, "terraform", "init", "-input=false", "-no-color")
 		return wd
 	}
 	a := checkout()
 	runCommand(t, a, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
 	runCommand(t, a, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
+	t.Setenv(keyEnv, teammate.String())
 	b := checkout()
 	if got := runCommand(t, b, "terraform", "output", "-raw", "state_ref"); got != "refs/heads/state/demo" {
 		t.Fatalf("unexpected Git reference: %q", got)
@@ -79,10 +81,10 @@ output "state_ref" {
 	if got := runCommand(t, b, "terraform", "state", "list"); got != "terraform_data.example" {
 		t.Fatalf("unexpected resources: %q", got)
 	}
-	abandoned := acquire(t, store(key, "state/demo"))
+	abandoned := acquire(t, store(key, "state/demo", teammate))
 	runCommand(t, b, "terraform", "force-unlock", "-force", abandoned)
 	runCommand(t, b, "terraform", "plan", "-input=false", "-detailed-exitcode", "-no-color")
-	if got := runCommand(t, remote, "git", "ls-tree", "--name-only", "state/demo"); got != stateFile {
+	if got := runCommand(t, remote, "git", "ls-tree", "--name-only", "state/demo"); got != recipientsFile+"\n"+stateFile {
 		t.Fatalf("unexpected state tree: %s", got)
 	}
 	if strings.Contains(runCommand(t, remote, "git", "show", "state/demo:"+stateFile), "hello from Git") {

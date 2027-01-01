@@ -26,11 +26,15 @@ terraform {
 }
 ```
 
-| Setting | Meaning |
-| --- | --- |
-| `branch` | Required short branch name. Choose a dedicated branch per root module. |
-| `remote` | Git remote name in the current checkout. Defaults to `origin`. Set it to e.g. `states` for a separate private repository. |
-| `TF_GIT_AGE_IDENTITY` | One native hybrid secret key from [age](https://age-encryption.org/) 1.4. Supply the key string through your secret manager. |
+Set `branch` to a dedicated short branch name for each root module.
+The optional `remote` selects a Git remote in the checkout and defaults to
+`origin`. Use a separate remote such as `states` for a private state repository.
+
+Each person and CI job uses its own [age](https://age-encryption.org/)
+hybrid identity. Commit the public keys in `.age-recipients` beside the
+root module. See [key setup and membership changes](docs/guides/keys.md).
+**Upgrading from alpha.1 requires a one-time migration** before Terraform
+can open an existing state branch.
 
 Only the `default` Terraform workspace is supported. Moving a directory does
 not change the configured branch. Changing the remote or branch selects a
@@ -76,11 +80,15 @@ export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 Copy [the example](examples/basic/main.tf) into a **separate private Git
 checkout** with a writable SSH `origin`. Do not run it against this public
 repository. The example uses the built-in `terraform_data` resource and needs
-no cloud account. Inject `TF_GIT_AGE_IDENTITY` into the shell before running
-these commands in the example directory.
+no cloud account. In the example directory, check `git config user.email`.
+For a new account, run `key init` once. For an existing account, use
+`key public` to retrieve its public key. Start with a new state branch and
+an empty project directory apart from the example.
 
 ```sh
 git remote get-url origin
+tool="$target/terraform-provider-git_v0.1.0-dev"
+"$tool" key init >> .age-recipients
 terraform init
 terraform plan -out=demo.tfplan
 terraform apply demo.tfplan
@@ -88,7 +96,8 @@ terraform state list
 terraform plan -detailed-exitcode
 ```
 
-In a second checkout, use the same key, mirror and Terraform version.
+In a second checkout, use the same reviewed `.age-recipients` file, mirror
+and Terraform version. The local identity must be on the list.
 Run `terraform init` and `terraform plan -detailed-exitcode`. Expect exit
 code 0. The remote `state/demo` branch contains `terraform.tfstate.age`.
 A plan that acquires a lock adds commits even if no resources change.
@@ -98,7 +107,8 @@ A plan that acquires a lock adds commits even if no resources change.
 - The first lock creates an independent branch with an encrypted empty
   snapshot. Each lock, checkpoint and unlock appends a commit. The provider
   uses a temporary bare Git repository and keeps plaintext state in memory.
-- The branch contains an encrypted snapshot and, while locked, a
+- The branch contains an encrypted snapshot, a sorted copy of the public
+  keys without comments, and, while locked, a
   `terraform.tflock` file with a lock ID, operation and timestamp. Git history
   also exposes author metadata and approximate snapshot sizes.
 - Each update builds a direct child of the observed commit and [checks the
@@ -111,8 +121,9 @@ A plan that acquires a lock adds commits even if no resources change.
   branch deletion and history rewrites, and allow ordinary direct updates.
   Exclude state branches from deployment triggers. Branches in one repository
   share access permissions. Anyone with write access could alter stored data.
-- Keep the age identity backed up separately. All clients for one branch use
-  the same identity. Keep secrets out of HCL and Git. Treat saved plans,
+- Enroll an independent recovery recipient before relying on a new branch.
+  Losing all enrolled private keys makes state unrecoverable. Keep secrets
+  out of HCL and Git. Treat saved plans,
   crash files and recovery state as sensitive even when the remote is encrypted.
 
 ## Recovery
@@ -148,7 +159,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.1
+tag=v0.1.0-alpha.2
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"

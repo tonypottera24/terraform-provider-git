@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 
 	"filippo.io/age"
@@ -18,8 +17,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-const keyEnv = "TF_GIT_AGE_IDENTITY"
-
 type branchStore struct{ client *client }
 
 var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
@@ -28,7 +25,7 @@ var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
 // within this provider instance, never through a global or a local lock file.
 type client struct {
 	branch
-	key             *age.HybridIdentity
+	keys
 	mu              sync.Mutex
 	heldID, heldTip string
 }
@@ -62,12 +59,12 @@ func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r 
 		r.Diagnostics.AddError("Invalid Git state configuration", err.Error())
 		return
 	}
-	key, err := age.ParseHybridIdentity(strings.TrimSpace(os.Getenv(keyEnv)))
+	k, err := loadKeys(ctx)
 	if err != nil {
-		r.Diagnostics.AddError("Missing or invalid age identity", "Supply one native age hybrid secret key via "+keyEnv+".")
+		r.Diagnostics.AddError("Invalid Git state encryption settings", err.Error())
 		return
 	}
-	r.StateStoreData = &client{branch: b, key: key}
+	r.StateStoreData = &client{branch: b, keys: k}
 }
 
 func (s *branchStore) Configure(_ context.Context, req ss.ConfigureRequest, r *ss.ConfigureResponse) {
@@ -90,9 +87,9 @@ func (*branchStore) DeleteState(_ context.Context, _ ss.DeleteStateRequest, r *s
 	r.Diagnostics.AddError("State deletion is disabled", "The only workspace is default. Manage branch retirement explicitly in Git.")
 }
 
-func (c *client) encrypt(plain []byte) ([]byte, error) {
+func (k keys) encrypt(plain []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	w, err := age.Encrypt(&buf, c.key.Recipient())
+	w, err := age.Encrypt(&buf, k.recipients...)
 	if err != nil {
 		return nil, err
 	}
@@ -105,8 +102,8 @@ func (c *client) encrypt(plain []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (c *client) decrypt(data []byte) ([]byte, error) {
-	r, err := age.Decrypt(bytes.NewReader(data), c.key)
+func decrypt(data []byte, key *age.HybridIdentity) ([]byte, error) {
+	r, err := age.Decrypt(bytes.NewReader(data), key)
 	if err != nil {
 		return nil, errors.New("cannot decrypt state, verify the age identity and branch")
 	}
@@ -149,7 +146,16 @@ func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, f
 		tx.snapshot, err = c.load(ctx, dir)
 	}
 	if err == nil && tx.tip != "" {
-		tx.plain, err = c.decrypt(tx.state)
+		// Encrypt only to the reviewed local list. A stale checkout must never
+		// restore removed recipients or drop a new member on the next write.
+		switch {
+		case tx.recipients == nil:
+			err = errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
+		case !bytes.Equal(tx.recipients, c.manifest):
+			err = errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
+		default:
+			tx.plain, err = decrypt(tx.state, c.key)
+		}
 	}
 	if err == nil && tx.lock != nil {
 		if json.Unmarshal(tx.lock, &tx.info) != nil || tx.info.ID == "" {
@@ -193,12 +199,13 @@ func (s *branchStore) Lock(ctx context.Context, req ss.LockRequest, r *ss.LockRe
 		c := s.client
 		if t.tip == "" {
 			// An initial plan can lock and unlock before any resources exist.
-			// Encrypt an empty snapshot so the branch stays bound to this identity.
+			// Bind even an empty snapshot to the initial recipient list.
 			data, err := c.encrypt(nil)
 			if err != nil {
 				return err
 			}
 			t.state = data
+			t.recipients = c.manifest
 		}
 		info := newLockInfo(req)
 		// Commit authors identify writers. Avoid publishing local host names.

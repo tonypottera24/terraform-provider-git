@@ -11,36 +11,68 @@ requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terrafo
 and the [pluggable storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
 The Terraform 1.17.2 stable CLI cannot parse the block.
 
-## Example
+## Install the provider
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
-Check the host key and configure your Git author and committer. Pass a native
-[age](https://age-encryption.org/) 1.4 hybrid secret key to the process in
-`TF_GIT_AGE_IDENTITY`. Back up this key securely and use the same identity
-on each client.
+Check the host key and configure your Git author and committer. Each person
+and CI runner uses a separate native age hybrid key. For an existing alpha.1
+branch, follow the [migration guide](guides/keys.md) before running Terraform
+against the stored state. For a new root, start with only the provider
+requirement in `main.tf`. This lets Terraform create the dependency lock
+file before it needs to trust a provider with state.
 
 ```hcl
 terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.1"
+      version = "0.1.0-alpha.2"
     }
   }
-
-  state_store "git_branch" {
-    provider "git" {}
-    branch = "state/demo"
-  }
 }
+```
 
+For a **new branch**, install the provider first. This example uses Linux
+amd64 and the default Terraform data directory. Adjust the platform for
+your machine and include the `.exe` extension on Windows.
+
+```sh
+export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
+terraform init
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.2/linux_amd64/terraform-provider-git_v0.1.0-alpha.2
+git config --get user.email
+"$tool" key init >> .age-recipients
+```
+
+Run `key init` once for each Git email on the device. It saves the private
+key in the OS keyring and prints only the public key. If you already have
+a key, use `key public` instead. Review and commit `.age-recipients` in the
+root module. Add the public keys of teammates and a recovery identity
+before the first plan. Commit the reviewed `.terraform.lock.hcl` for CI.
+See [Manage state keys](guides/keys.md) for membership changes and recovery.
+
+## Configure a new state branch
+
+Add this block **inside** the existing `terraform` block.
+
+```hcl
+state_store "git_branch" {
+  provider "git" {}
+  branch = "state/demo"
+}
+```
+
+Add a test resource outside the `terraform` block.
+
+```hcl
 resource "terraform_data" "example" {
   input = "hello from Git"
 }
 ```
 
+Initialize state and verify the resource.
+
 ```sh
-export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
 terraform plan -out=demo.tfplan
 terraform apply demo.tfplan
@@ -57,8 +89,9 @@ terraform state list
 A missing branch starts with empty state. Check the remote and branch
 before applying. Keep locking enabled. A lock and each state update add
 commits, including during plans. The branch stores ciphertext and exposes
-lock metadata and Git history to readers. Protect it against deletion and
-history rewrites, and restrict write access to trusted operators.
+the public recipient list, lock metadata and Git history to readers.
+Protect it against deletion and history rewrites, and restrict write
+access to trusted operators.
 
 If an operation stops while holding the lock, confirm that it has exited
 before using `terraform force-unlock LOCK_ID`. See the

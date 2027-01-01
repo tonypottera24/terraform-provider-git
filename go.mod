@@ -5,11 +5,14 @@ go 1.26.0
 require (
 	filippo.io/age v1.4.0 // Encrypt and authenticate snapshots before storage.
 	github.com/hashicorp/terraform-plugin-framework v1.19.0 // Provider protocol and experimental StateStore RPCs.
+	github.com/zalando/go-keyring v0.2.9 // Store individual age identities in the operating system keyring.
 )
 
 require (
 	filippo.io/hpke v0.4.0 // indirect
+	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/fatih/color v1.18.0 // indirect
+	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-plugin v1.7.0 // indirect

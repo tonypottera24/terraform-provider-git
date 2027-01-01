@@ -50,6 +50,7 @@ func repository(t *testing.T) string {
 	writeFile(t, script, `#!/bin/sh
 set -eu
 test -z "${TF_GIT_AGE_IDENTITY-}"
+test -z "${TF_GIT_PREVIOUS_AGE_IDENTITY-}"
 test "$1" = fixture
 case "$2" in
   "git-upload-pack 'state.git'") exec git-upload-pack "$TEST_REMOTE" ;;
@@ -71,8 +72,20 @@ func identity(t *testing.T) *age.HybridIdentity {
 	}
 	return k
 }
-func store(key *age.HybridIdentity, name string) *branchStore {
-	return &branchStore{client: &client{branch: branch{url: testURL, ref: "refs/heads/" + name}, key: key}}
+func recipients(ids ...*age.HybridIdentity) string {
+	var lines strings.Builder
+	for _, id := range ids {
+		lines.WriteString(id.Recipient().String() + "\n")
+	}
+	return lines.String()
+}
+
+func store(key *age.HybridIdentity, name string, others ...*age.HybridIdentity) *branchStore {
+	k, err := parseKeys([]byte(recipients(key)+recipients(others...)), key)
+	if err != nil {
+		panic(err)
+	}
+	return &branchStore{client: &client{branch: branch{url: testURL, ref: "refs/heads/" + name}, keys: k}}
 }
 func check(t *testing.T, ds diag.Diagnostics, expectedError bool) {
 	t.Helper()
@@ -179,6 +192,7 @@ func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
 	wd := t.TempDir()
 	runCommand(t, wd, "git", "init", "-q")
 	s := store(identity(t), "state/bad")
+	writeFile(t, filepath.Join(wd, recipientsFile), string(s.client.manifest), 0600)
 	for _, tc := range []struct{ name, value string }{{"README", "project source"}, {stateFile, "corrupt state"}} {
 		writeFile(t, filepath.Join(wd, tc.name), tc.value, 0600)
 		runCommand(t, wd, "git", "add", "-A")
@@ -200,12 +214,12 @@ func TestRefuseUnrelatedOrDamagedBranch(t *testing.T) {
 }
 
 func TestRejectTruncatedSnapshot(t *testing.T) {
-	c := client{key: identity(t)}
+	c := store(identity(t), "state/truncated").client
 	encrypted, err := c.encrypt(bytes.Repeat([]byte("a"), 100000))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, err := c.decrypt(encrypted[:len(encrypted)-1]); err == nil || data != nil {
+	if data, err := decrypt(encrypted[:len(encrypted)-1], c.key); err == nil || data != nil {
 		t.Fatal("released partial plaintext")
 	}
 }
