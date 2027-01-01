@@ -9,11 +9,13 @@ The Git host only needs to support fetching and conditional pushes.
 !> **Experimental.** Use a disposable private repository. This state store
 requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terraform/1.17.0-alpha20260827/)
 and the [pluggable storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
-The Terraform 1.17.2 stable CLI cannot parse the block.
+The Terraform 1.17.3 stable CLI cannot parse the block.
 
 ## Moving from S3
 
-Follow [Import state from S3](guides/import-s3.md) before the first plan.
+[Compare Git and S3](guides/compare-s3.md) to check your workspace, locking
+and recovery requirements. Follow [Import state from S3](guides/import-s3.md)
+before the first plan.
 The one-time command requires a versioned state object and an unused
 Git branch. Routine state operations use Git over SSH.
 
@@ -32,7 +34,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.3"
+      version = "0.1.0-alpha.4"
     }
   }
 }
@@ -45,7 +47,7 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.3/linux_amd64/terraform-provider-git_v0.1.0-alpha.3
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.4/linux_amd64/terraform-provider-git_v0.1.0-alpha.4
 git config --get user.email
 "$tool" key init >> .age-recipients
 ```
@@ -91,9 +93,11 @@ terraform state list
   branch per root module. Only the `default` workspace is supported.
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Its fetch and push URLs must be identical and use SSH.
+* `require_existing` (optional, boolean) defaults to `false`. Set it to
+  `true` for an existing branch to stop state operations if the branch
+  is missing. By default a missing branch starts with empty state.
 
-A missing branch starts with empty state. Check the remote and branch
-before applying. Keep locking enabled. A lock and each state update add
+Keep locking enabled. A lock and each state update add
 commits, including during plans. The branch stores ciphertext and exposes
 the public recipient list, lock metadata and Git history to readers.
 Protect it against deletion and history rewrites, and restrict write
@@ -103,3 +107,38 @@ If an operation stops while holding the lock, confirm that it has exited
 before using `terraform force-unlock LOCK_ID`. See the
 [recovery guide](https://github.com/tonypottera24/terraform-provider-git#recovery)
 for failed writes and uncertain pushes.
+
+## Check an existing branch
+
+Run `doctor` from the Terraform root with the same remote and branch as
+your configuration. Use the installed provider executable from the first
+step. The command uses the supplied flags and defaults to
+`origin`. It does not parse HCL.
+
+```sh
+"$tool" doctor -remote origin -branch state/demo
+```
+
+On success, the command prints the inspected commit ID and exits with code
+0. It checks SSH read access, recipient membership, decryption, the Terraform
+v4 snapshot structure and lock status. It exits with code 1 for a missing
+branch, an empty or unreadable snapshot, mismatched recipients or a lock.
+It never pushes, acquires a lock or prints state values. A successful check
+does not establish push permission or reserve the branch.
+
+Compare the commit with the one you expect. For an established branch,
+update the existing `state_store` block inside `terraform`.
+
+```hcl
+state_store "git_branch" {
+  provider "git" {}
+  branch           = "state/demo"
+  require_existing = true
+}
+```
+
+If you only added the guard to an initialized checkout and the remote and
+branch are unchanged, run `terraform init -reconfigure`. Use a new checkout
+for an [S3 import](guides/import-s3.md). The guard checks branch existence.
+It cannot detect a different existing branch or a branch initialized by
+an earlier plan that has no saved snapshot yet.

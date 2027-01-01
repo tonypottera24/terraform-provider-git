@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -62,29 +60,10 @@ func (s s3Source) read(ctx context.Context, client *s3.Client) ([]byte, error) {
 	if err != nil || obj.ContentLength == nil || int64(len(data)) != *obj.ContentLength {
 		return nil, errors.New("S3 state download failed or was incomplete")
 	}
-	if !validState(data) {
-		return nil, errors.New("expected a Terraform v4 state snapshot with lineage and serial")
+	if err := validateSnapshot(data); err != nil {
+		return nil, err
 	}
 	return data, nil
-}
-
-// Check the state envelope only. Never round-trip through JSON or Terraform's
-// state push command: even a numerically equivalent rewrite can lose metadata.
-func validState(data []byte) bool {
-	var state struct {
-		Version          int                        `json:"version"`
-		TerraformVersion string                     `json:"terraform_version"`
-		Lineage          string                     `json:"lineage"`
-		Serial           *uint64                    `json:"serial"`
-		Outputs          map[string]json.RawMessage `json:"outputs"`
-		Resources        []json.RawMessage          `json:"resources"`
-		Backend          json.RawMessage            `json:"backend"`
-		StateStore       json.RawMessage            `json:"state_store"`
-	}
-	return json.Unmarshal(data, &state) == nil && state.Version == 4 &&
-		strings.TrimSpace(state.TerraformVersion) != "" && strings.TrimSpace(state.Lineage) != "" &&
-		state.Serial != nil && state.Outputs != nil && state.Resources != nil &&
-		state.Backend == nil && state.StateStore == nil
 }
 
 func (s s3Source) importState(ctx context.Context, b branch, k keys) (string, error) {

@@ -36,13 +36,14 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	name := flags.String("branch", "", "short state branch name")
 	var source s3Source
 	var expect string
+	requiresTip := args[0] == "migrate" || args[0] == "rekey"
 	usage := "usage: " + args[0] + " -branch NAME [-remote NAME]"
 	if args[0] == "import-s3" {
 		flags.StringVar(&source.bucket, "bucket", "", "S3 bucket")
 		flags.StringVar(&source.key, "key", "", "state object key")
 		flags.StringVar(&source.version, "version-id", "", "reviewed S3 object version")
 		usage += " -bucket BUCKET -key KEY -version-id VERSION_ID"
-	} else {
+	} else if requiresTip {
 		flags.StringVar(&expect, "expect", "", "reviewed tip commit ID")
 		usage += " -expect FULL_COMMIT_ID"
 	}
@@ -53,7 +54,7 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 		if source.bucket == "" || source.key == "" || source.version == "" || source.version == "null" {
 			return errors.New(usage + " (requires a non-null version ID)")
 		}
-	} else if expect == "" {
+	} else if requiresTip && expect == "" {
 		return errors.New(usage)
 	}
 	b, err := resolve(ctx, *remote, *name)
@@ -63,6 +64,9 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	k, err := loadKeys(ctx)
 	if err != nil {
 		return err
+	}
+	if args[0] == "doctor" {
+		return doctor(ctx, b, k, out)
 	}
 	var tip string
 	if args[0] == "import-s3" {
@@ -84,6 +88,32 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintln(out, tip)
+	return err
+}
+
+// Read only the current tip. A write probe or a temporary lock would itself
+// change the branch being diagnosed.
+func doctor(ctx context.Context, b branch, k keys, out io.Writer) error {
+	dir, err := bareRepository(ctx)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	c := client{branch: b, keys: k, requireExisting: true}
+	tx, err := c.inspect(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if tx.info.ID != "" {
+		return errors.New("Git state is locked, confirm the operation has finished before retrying")
+	}
+	if len(tx.plain) == 0 {
+		return errors.New("branch exists but has no Terraform snapshot yet")
+	}
+	if err := validateSnapshot(tx.plain); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Git state at %s: recipients match, Terraform v4 snapshot decrypted, unlocked\n", tx.tip)
 	return err
 }
 
