@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	stateFile = "terraform.tfstate.age"
-	lockFile  = "terraform.tflock"
+	stateFile      = "terraform.tfstate.age"
+	lockFile       = "terraform.tflock"
+	recipientsFile = ".age-recipients"
 )
 
 // Resolve the checkout's remote once. All object operations run in a disposable
@@ -68,8 +69,9 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 	cmd.Dir = dir
 	for _, s := range os.Environ() {
 		k, _, _ := strings.Cut(s, "=")
-		switch k {
-		case keyEnv, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_ALLOW_PROTOCOL":
+		// Environment names are case-insensitive on Windows.
+		switch strings.ToUpper(k) {
+		case keyEnv, previousKeyEnv, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_ALLOW_PROTOCOL":
 			continue
 		}
 		cmd.Env = append(cmd.Env, s)
@@ -86,9 +88,10 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 }
 
 type snapshot struct {
-	tip   string
-	state []byte
-	lock  []byte
+	tip        string
+	state      []byte
+	lock       []byte
+	recipients []byte
 }
 
 func (b branch) head(ctx context.Context, dir string) (string, error) {
@@ -128,19 +131,22 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 	}
 	for _, entry := range strings.Split(strings.TrimSuffix(string(entries), "\x00"), "\x00") {
 		meta, name, _ := strings.Cut(entry, "\t")
-		if !strings.HasPrefix(meta, "100644 blob ") || (name != stateFile && name != lockFile) {
-			return s, errors.New("refusing to use a branch containing anything other than Git state and its lock")
+		if !strings.HasPrefix(meta, "100644 blob ") || (name != stateFile && name != lockFile && name != recipientsFile) {
+			return s, errors.New("unexpected file on Git state branch")
 		}
 		data, err := git(ctx, dir, nil, "cat-file", "blob", s.tip+":"+name)
 		if err != nil {
 			return s, err
 		}
 		if len(data) == 0 {
-			return s, errors.New("empty state or lock file")
+			return s, errors.New("empty file on Git state branch")
 		}
-		if name == stateFile {
+		switch name {
+		case stateFile:
 			s.state = data
-		} else {
+		case recipientsFile:
+			s.recipients = data
+		case lockFile:
 			s.lock = data
 		}
 	}
@@ -158,7 +164,7 @@ func (b branch) publish(ctx context.Context, dir string, s snapshot, message str
 	for _, file := range []struct {
 		name string
 		data []byte
-	}{{stateFile, s.state}, {lockFile, s.lock}} {
+	}{{stateFile, s.state}, {lockFile, s.lock}, {recipientsFile, s.recipients}} {
 		if file.data == nil {
 			continue
 		}

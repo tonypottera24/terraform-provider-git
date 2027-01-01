@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -32,6 +34,16 @@ func (gitProvider) StateStores(context.Context) []func() statestore.StateStore {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "key", "rekey", "migrate":
+			if err := manage(context.Background(), os.Args[1:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	err := providerserver.Serve(context.Background(), func() provider.Provider { return gitProvider{} },
 		providerserver.ServeOpts{Address: "registry.terraform.io/tonypottera24/git"})
 	if err != nil {
