@@ -268,18 +268,24 @@ func checkLockedPlan(t *testing.T, remote, owner, contender string) {
 			held = rev(branch)
 		}
 	}
-	var lock struct{ ID string }
-	data := runCommand(t, remote, "git", "show", held+":"+lockFile)
-	if json.Unmarshal([]byte(data), &lock) != nil || lock.ID == "" {
-		t.Fatal("apply did not publish a lock ID")
-	}
+	id := lockIDAt(t, remote, held)
 	plan := exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-lock-timeout=1s")
 	plan.Dir = contender
 	out, err := plan.CombinedOutput()
-	if err == nil || plan.ProcessState == nil || plan.ProcessState.ExitCode() != 1 || !bytes.Contains(out, []byte(lock.ID)) {
+	if err == nil || plan.ProcessState == nil || plan.ProcessState.ExitCode() != 1 || !bytes.Contains(out, []byte(id)) {
 		t.Errorf("contending plan must fail and identify the active lock, got %v", err)
 	}
 	if rev(branch) != held {
 		t.Error("contending plan changed the locked branch")
 	}
+}
+
+func lockIDAt(t *testing.T, remote, held string) string {
+	t.Helper()
+	var lock struct{ ID string }
+	data := runCommand(t, remote, "git", "show", held+":"+lockFile)
+	if json.Unmarshal([]byte(data), &lock) != nil || lock.ID == "" {
+		t.Fatal("apply did not publish a lock ID")
+	}
+	return lock.ID
 }

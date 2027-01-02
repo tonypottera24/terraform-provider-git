@@ -131,8 +131,38 @@ alpha.7 package and a source build. Both storage modes behaved the same.
 | SSH disconnected and Git rejected the pending update | The apply failed. Git retained the previous snapshot. Terraform saved the new value and higher serial in `errored.tfstate`. |
 | SSH disconnected after Git updated the branch but before the client received confirmation | The provider confirmed the proposed commit by reading the remote tip. The apply succeeded with one state update. A second checkout read the new value and produced a clean plan. |
 
-Both tests allowed subsequent connections and the lock was released.
-If the remote remains unavailable, the outcome can still be unknown.
+Both tests allowed immediate reconnection and the lock was released.
+
+#### If the writer cannot reconnect
+
+When SSH remained unavailable until Terraform exited, **both applies
+failed**, including the one that saved the update in Git. Both left a lock
+and a local `errored.tfstate` with the new value. The error identified the
+proposed Git commit. [The lock ID was missing from the CLI output](https://github.com/tonypottera24/terraform-provider-git/issues/63).
+
+Keep writers paused. Once connectivity returns, use a protected second
+checkout with the same remote, branch and storage settings. Fetching a
+plaintext branch stores its state history in the local Git object database.
+
+1. Fetch the exact state branch and record its tip. For example, run
+   `git fetch --no-tags origin refs/heads/state/demo` and then
+   `git rev-parse --verify FETCH_HEAD`. Substitute your remote and branch.
+2. Compare the proposed commit ID with the tip and its history. If the
+   commit is present, Git accepted the write. Check for later changes.
+   If the branch still points to the failed writer's lock acquisition
+   and the snapshot matches the pre-apply state, Git retained the old
+   snapshot. A missing local commit alone cannot establish rejection.
+3. Compare the lineage, serial, resource IDs and values in the remote
+   snapshot and recovery file with the actual resources. In the committed
+   case the two snapshots agreed. In the rejected case only the recovery
+   file contained the change. Stop if you cannot account for a difference.
+4. Confirm that your writer stopped and that the current `terraform.tflock`
+   belongs to that operation. Check the lock ID against the writer's lock
+   acquisition commit. Only then use [`terraform force-unlock LOCK_ID`](https://developer.hashicorp.com/terraform/language/state/locking#force-unlock)
+   on your abandoned lock. Never substitute a commit ID for the lock ID.
+5. Verify that unlocking removed only the lock. Review a fresh plan against
+   the reconciled state before resuming writers. Unlocking does not restore
+   an unsaved change. Do not blindly repeat the apply or push the recovery file.
 
 ## State inspection and edits
 
