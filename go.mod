@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/aws/smithy-go v1.33.1
+	github.com/godbus/dbus/v5 v5.2.2 // Verify the test Secret Service on a private session bus.
 	github.com/hashicorp/terraform-plugin-framework v1.19.0 // Provider protocol and experimental StateStore RPCs.
 	github.com/hashicorp/terraform-plugin-go v0.31.0 // Exercise the provider RPC contract in process.
 	github.com/zalando/go-keyring v0.2.9 // Store individual age identities in the operating system keyring.
@@ -31,7 +32,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.6 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/fatih/color v1.18.0 // indirect
-	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-plugin v1.7.0 // indirect

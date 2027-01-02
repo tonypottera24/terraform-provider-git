@@ -73,6 +73,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           .github/scripts/package "$TAG"
           echo "TF_ACC_RELEASE=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Install Linux Secret Service test dependencies
+        run: |
+          # Use the Azure HTTPS mirror for both regular and security updates.
+          sudo sed -i 's|^URIs: .*|URIs: https://azure.archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          # Each test starts its own session without desktop login integration.
+          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
       - name: Test Git transactions and Terraform CLI
         uses: tonypottera24/github-actions/actions/run-go-coverage@9137f2cc7bac54e3c4622da86eed8adbc09bef0c
         env:

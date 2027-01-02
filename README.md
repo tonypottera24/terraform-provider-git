@@ -218,8 +218,9 @@ The provider rejects workspace deletion and unexpected files in a state branch.
 ## Development
 
 Run `go test -race ./...` for the Go tests alone. For the full Linux CI
-suite, put the pinned Terraform alpha on `PATH` and install the OpenSSH
-client and server (`ssh`, `ssh-keygen`, and `/usr/sbin/sshd`) and GNU `timeout`.
+suite, put the pinned Terraform alpha on `PATH` and install GNU `timeout`,
+the OpenSSH client and server (`ssh`, `ssh-keygen`, and `/usr/sbin/sshd`),
+D-Bus and GNOME Keyring (`dbus-daemon` and `gnome-keyring` on Ubuntu).
 
 Start a disposable Moto server in a separate terminal. Stop it with Ctrl+C
 after the tests finish.
@@ -250,15 +251,29 @@ unchanged, and preserves the exact snapshot in both Git storage modes.
 A fresh checkout must produce a plan with no changes. The in-process S3
 fixture still tests races and incomplete downloads.
 
-The import test and `TestTerraformOpenSSH` use disposable Git repositories
-and start OpenSSH on loopback with temporary keys. Neither test needs cloud
-credentials, a hosted state repository, or a running SSH service.
+The import, keyring and OpenSSH tests use disposable Git repositories
+and start OpenSSH on loopback with temporary keys. They need no cloud
+credentials, hosted state repository or running SSH service.
 
-In both encryption modes, two writers use separate SSH keys to contend for
-a lock. A read-only client can pull state but cannot publish a lock. A Git
-`pre-receive` hook rejects updates to the state branch while allowing a push
-to another branch. The suite also checks host and client authentication and
-disconnects before and after Git updates the branch.
+Run the Linux keyring test alone with the following command.
+
+```sh
+TF_ACC=1 go test -count=1 -race -run '^TestLinuxKeyring$' .
+```
+
+`TestLinuxKeyring` simulates two devices with the same Git email. Each gets a
+temporary home, private D-Bus session and separate GNOME Keyring. Both devices
+create their own identity and take turns reading and updating encrypted state.
+The test also checks that repeated initialization preserves the original key
+and that commands fail when the keyring is unavailable. It leaves the desktop
+login keyring untouched.
+
+In both encryption modes, `TestTerraformOpenSSH` uses separate SSH keys for
+two writers contending for a lock. A read-only client can pull state but
+cannot publish a lock. A Git `pre-receive` hook rejects updates to the state
+branch while allowing a push to another branch. The suite also checks host
+and client authentication and disconnects before and after Git updates the
+branch.
 
 When changing the Terraform pin, provider SDKs or release package, compare
 `terraform -help`, `terraform state -help`, `terraform workspace -help` and
