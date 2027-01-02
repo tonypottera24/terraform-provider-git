@@ -311,7 +311,14 @@ on that same branch. It checks both encrypted and plaintext state. The
 upgrade must preserve the Git tip and snapshot, select the new provider
 and produce a clean plan. A second checkout tests lock contention and
 reads the next update. The serial must increase while the lineage and
-resource ID stay the same.
+both resource IDs stay the same.
+
+The working configuration includes a [`random_id` resource](testdata/upgrade/random.tf).
+Terraform downloads and authenticates the [locked Random provider](testdata/upgrade/.terraform.lock.hcl)
+once for both modes. The destination lock contains only the new Git provider.
+The test compares the Random provider version and checksums immediately after
+`state migrate -upgrade` and again after `init`. It needs network access to
+the Terraform Registry and GitHub releases. No cloud account is required.
 
 Source CI starts from the highest published alpha on GitHub. Before signing
 a release, CI selects the highest published alpha below the candidate by

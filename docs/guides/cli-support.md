@@ -47,9 +47,11 @@ first.
 The [upgrade test](https://github.com/tonypottera24/terraform-provider-git/blob/main/upgrade_linux_test.go)
 passed with both signed Linux amd64 packages in encrypted and plaintext
 mode. The Git tip and state bytes stayed unchanged through the upgrade.
+Both `state migrate -upgrade` and the following `init` preserved the
+`hashicorp/random` 3.9.1 selection and all 14 checksums in the test project.
 The next plan reported no changes. A competing plan identified the held
 lock. After unlock, an update advanced the serial from 1 to 2 and preserved
-the lineage and resource ID.
+the lineage and both resource IDs.
 
 Pause all writers. Record the remote tip and protect the output of
 `terraform state pull` as plaintext. Keep the same SSH remote, branch,
@@ -90,9 +92,10 @@ encryption mode and recipients throughout the upgrade.
    ```
 
 4. Verify that the tip is unchanged and the resulting lock file selects
-   alpha.7. Remove `from.tfmigrate.hcl` and run `terraform init`. Review
-   the lock file against your saved copy, including any other providers.
-   Compare `terraform state pull` with the original snapshot and run
+   alpha.7. Compare the versions and checksums of other providers with your
+   saved lock file. Remove `from.tfmigrate.hcl`, run `terraform init` and
+   repeat the comparison. Investigate unexpected changes before applying.
+5. Compare `terraform state pull` with the original snapshot and run
    `terraform plan -detailed-exitcode`. In an unchanged environment,
    expect exit code 0. The plan adds lock and unlock commits.
    Investigate any unexpected difference before resuming writers.
