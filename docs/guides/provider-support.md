@@ -4,7 +4,7 @@ page_title: "Git provider capabilities"
 
 # Git provider capabilities
 
-The [alpha.7 release](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.7)
+The [alpha.8 release](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.8)
 provides the `git_branch` state store, the
 [`branch_ref` function](../functions/branch_ref.md) and management
 commands in the provider executable. It has no managed resources or data
@@ -17,9 +17,9 @@ function result `refs/heads/state/demo` only where a full Git ref is required.
 **Stop if a plan proposes to recreate resources you already manage.**
 Confirm the remote, branch and saved snapshot before applying.
 
-These cases show how alpha.7 handles settings that could cause problems in alpha.6.
+Alpha.7 and alpha.8 use the same branch naming and validation rules.
 
-| Input or condition | Alpha.6 | Alpha.7 |
+| Input or condition | Alpha.6 | Alpha.7 and alpha.8 |
 | --- | --- | --- |
 | Both `state/demo` and `team/refs/heads/state/demo` exist | Lookup of `state/demo` can fail. | Selects only `refs/heads/state/demo`. |
 | `branch = "refs/heads/state/demo"` | A plan can create `refs/heads/refs/heads/state/demo`. | Rejects the full ref before remote access. |
@@ -37,7 +37,7 @@ store validation](https://github.com/tonypottera24/terraform-provider-git/issues
 It passed after the branch changed to `state/../main` or the remote changed
 to an empty string. Check the settings during initialization before planning.
 
-Alpha.7 checks known values when Terraform calls
+The provider checks known values when Terraform calls
 `ValidateStateStoreConfig`. It uses local `git check-ref-format` for branch
 syntax and rejects an empty or dash-prefixed remote name. This check needs
 no checkout, network access or keys. The provider defers checks for any
@@ -50,7 +50,7 @@ This can [report the same input error twice](https://github.com/tonypottera24/te
 
 ## Check branch names before upgrading
 
-Alpha.7 reserves the leading `refs/` prefix. Use short
+Starting with alpha.7, the provider reserves the `refs/` prefix. Use short
 names such as `state/demo` in `git_branch`, `branch_ref` and the `-branch`
 flag for `doctor`, `import-s3`, `rekey` and `migrate`. Each rejects full
 refs before contacting the remote. Neither `require_existing` nor the
