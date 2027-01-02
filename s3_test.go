@@ -156,7 +156,16 @@ func serveSource(t *testing.T, scenario, wd, remote, name, state string) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("AWS_ENDPOINT_URL_S3", server.URL)
+	useTestS3(t, wd, server.URL)
+}
+
+func useTestS3(t *testing.T, wd, endpoint string) {
+	t.Helper()
+	// Keep the SDK and Terraform on the same isolated source, including
+	// when the caller has a custom AWS configuration.
+	t.Setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false")
+	t.Setenv("AWS_ENDPOINT_URL", endpoint)
+	t.Setenv("AWS_ENDPOINT_URL_S3", endpoint)
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_ACCESS_KEY_ID", "fixture")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture")
