@@ -79,11 +79,21 @@ before relying on a large state.
 
 ## Understand the locking difference
 
-Terraform's [S3 client](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/backend/remote-state/s3/client.go#L352-L395)
-can return a typed lock error. The [pluggable client](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/states/remote/remote_grpc.go#L122-L130)
-returns provider diagnostics. Terraform's [retry loop](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/states/statemgr/locker.go#L75-L100)
-requires a typed lock error. In a local contention test, the pinned CLI
-reported the existing lock before `-lock-timeout=8s` elapsed.
+On Terraform 1.17.0-alpha20260827, `plan` and `apply` can fail on the first
+lock conflict even with `-lock-timeout=8s`. This affects both encrypted and
+plaintext branches. A conflict leaves the owner's lock intact. Keep locking
+enabled, wait for the owner to finish and run a fresh plan. Avoid concurrent
+jobs that use the same repository and state branch.
+
+Terraform's [retry loop](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/states/statemgr/locker.go#L75-L108)
+requires a `LockError` with the current lock ID. The
+[S3 client](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/backend/remote-state/s3/client.go#L352-L395)
+can return that error. The [state store protocol](https://github.com/hashicorp/terraform-plugin-go/blob/v0.31.0/tfprotov6/state_store.go#L282-L307)
+has no timeout field or separate signal for a lock conflict. The
+[pluggable client](https://github.com/hashicorp/terraform/blob/v1.17.0-alpha20260827/internal/states/remote/remote_grpc.go#L122-L130)
+returns a diagnostic error, so Terraform stops after one attempt. See
+[the two-client tests](https://github.com/tonypottera24/terraform-provider-git/issues/8)
+for the observed behavior across CLI versions.
 
 The [framework contract](https://github.com/hashicorp/terraform-plugin-framework/blob/v1.19.0/statestore/statestore.go)
 covers listing, deletion, locking, reading and writing. HashiCorp's

@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Exercise the actual experimental protocol, including fresh provider instances
@@ -86,6 +89,9 @@ output "state_ref" {
 	if got := runCommand(t, b, "terraform", "state", "list"); got != "terraform_data.example" {
 		t.Fatalf("unexpected resources: %q", got)
 	}
+	t.Run("encrypted contention", func(t *testing.T) {
+		checkLockedPlan(t, remote, a, b)
+	})
 	abandoned := acquire(t, store(key, "state/demo", teammate))
 	runCommand(t, b, "terraform", "force-unlock", "-force", abandoned)
 	runCommand(t, b, "terraform", "plan", "-input=false", "-detailed-exitcode", "-no-color")
@@ -154,6 +160,7 @@ output "state_ref" {
 		if got := runCommand(t, second, "terraform", "state", "pull"); got != saved {
 			t.Fatal("second checkout did not read the same state")
 		}
+		checkLockedPlan(t, remote, first, second)
 		runCommand(t, second, "terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode")
 		if got := runCommand(t, remote, "git", "ls-tree", "--name-only", "state/demo"); got != plainStateFile {
 			t.Fatal("expected only plaintext state after unlock")
@@ -162,4 +169,65 @@ output "state_ref" {
 			t.Fatal("expected a plaintext diagnosis without state content")
 		}
 	})
+}
+
+// Keep a real apply at its approval prompt. Both early failure on the pinned
+// alpha and a future timeout must leave the owner's lock and state untouched.
+func checkLockedPlan(t *testing.T, remote, owner, contender string) {
+	t.Helper()
+	const branch = "state/demo"
+	rev := func(name string) string { return runCommand(t, remote, "git", "rev-parse", name) }
+	before := rev(branch)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	apply := exec.CommandContext(ctx, "terraform", "apply", "-input=true", "-no-color", "-replace=terraform_data.example")
+	apply.Dir = owner
+	var output bytes.Buffer
+	apply.Stdout = &output
+	input, err := apply.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		// Decline the replacement even when a check fails.
+		_, err := input.Write([]byte("no\n"))
+		input.Close()
+		waitErr := apply.Wait()
+		if err != nil || ctx.Err() != nil || !strings.Contains(output.String(), "Apply cancelled") {
+			t.Errorf("could not decline the holding apply: write=%v, wait=%v, context=%v", err, waitErr, ctx.Err())
+		}
+		if rev(branch+"^{tree}") != rev(before+"^{tree}") {
+			t.Error("declined apply did not restore the original unlocked tree")
+		}
+	}()
+
+	// Wait for the remote commit instead of assuming the first CLI has started.
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	held := before
+	for held == before {
+		select {
+		case <-ctx.Done():
+			t.Fatal("apply did not publish a lock")
+		case <-tick.C:
+			held = rev(branch)
+		}
+	}
+	var lock struct{ ID string }
+	data := runCommand(t, remote, "git", "show", held+":"+lockFile)
+	if json.Unmarshal([]byte(data), &lock) != nil || lock.ID == "" {
+		t.Fatal("apply did not publish a lock ID")
+	}
+	plan := exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-lock-timeout=1s")
+	plan.Dir = contender
+	out, err := plan.CombinedOutput()
+	if err == nil || plan.ProcessState == nil || plan.ProcessState.ExitCode() != 1 || !bytes.Contains(out, []byte(lock.ID)) {
+		t.Errorf("contending plan must fail and identify the active lock, got %v", err)
+	}
+	if rev(branch) != held {
+		t.Error("contending plan changed the locked branch")
+	}
 }
