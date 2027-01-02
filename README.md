@@ -34,8 +34,8 @@ terraform {
 ```
 
 Set `branch` to a dedicated short branch name for each root module.
-Use `state/network` in HCL and with `-branch`. The development build rejects
-names starting with `refs/`. If you already use one,
+Use `state/network` in HCL and with `-branch`. Starting with alpha.7, the
+provider rejects names starting with `refs/`. If you already use one,
 [check the stored state before upgrading](docs/guides/provider-support.md#check-branch-names-before-upgrading).
 
 The optional `remote` selects a Git remote in the checkout and defaults to
@@ -99,7 +99,7 @@ installation, use the [pinned alpha example](docs/index.md) and set
 version. The [branch_ref function](docs/functions/branch_ref.md) returns the
 full reference for a short branch name.
 
-To upgrade from alpha.5, use the [same-branch procedure](docs/guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch).
+To upgrade from alpha.6, use the [same-branch procedure](docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
 The state format and encryption settings stay the same.
 
 The local example below uses the development version. Keep its filesystem
@@ -252,7 +252,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.6
+tag=v0.1.0-alpha.7
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"
