@@ -61,3 +61,4 @@ jobs:
       tag: ${{ inputs.tag }}
       archives: ${{ needs.verify.outputs.archives }}
       upgrade_from: ${{ inputs.upgrade_from }}
+      direct_upgrade: ${{ inputs.upgrade_from != '' }}

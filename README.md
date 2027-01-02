@@ -321,15 +321,16 @@ reads the next update. The serial must increase while the lineage and
 both resource IDs stay the same.
 
 The working configuration includes a [`random_id` resource](testdata/upgrade/random.tf).
-Terraform downloads and authenticates the [locked Random provider](testdata/upgrade/.terraform.lock.hcl)
-once for both modes. The destination lock contains only the new Git provider.
-The test compares the Random provider version and checksums immediately after
-`state migrate -upgrade` and again after `init`. It needs network access to
-the Terraform Registry and GitHub releases. No cloud account is required.
+The destination lock contains only the new Git provider. The test compares
+the [locked Random version and checksums](testdata/upgrade/.terraform.lock.hcl)
+immediately after `state migrate -upgrade` and again after `init`. It needs
+network access to the Terraform Registry and GitHub releases. No cloud
+account is required.
 
 Source CI starts from the highest published alpha on GitHub. Before signing
 a release, CI selects the highest published alpha below the candidate by
 semantic version and installs the candidate ZIP from the build artifact.
+Both runs use a temporary filesystem mirror for the unpublished build.
 Drafts and tags without a release do not qualify. If the previous package
 is missing or fails signature or checksum verification, publication stops.
 
@@ -404,11 +405,23 @@ older release may lack a feature it exercises.
 
 To replay a [same-branch upgrade](#test-a-provider-upgrade) between two
 published versions, specify the old tag in `upgrade_from` and the new tag
-in `tag`. This enables the native tests and adds the upgrade on Linux amd64.
-Use `-f upgrade_from=previous` for automatic selection.
+in `tag`. Use `-f upgrade_from=previous` to select the preceding alpha automatically.
+This enables the native tests and runs the upgrade on Linux amd64.
 
 ```sh
 gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.8 -f upgrade_from=v0.1.0-alpha.7
+```
+
+The upgrade installs both versions directly from the public Registry in
+isolated directories with no plugin cache. It prepares the dependency lock
+before enabling the state store and compares installed executables with the
+signed GitHub ZIPs. If either version is missing from the Registry, the
+upgrade fails. To run this check locally with the pinned Terraform CLI,
+Git, Go, `gpg` and `gpgv` on Linux amd64, use
+
+```sh
+TF_ACC=1 TF_ACC_UPGRADE_DIRECT=1 TF_ACC_UPGRADE_FROM=v0.1.0-alpha.7 \
+  TF_ACC_RELEASE=0.1.0-alpha.8 go test -count=1 -v -run '^TestProviderUpgrade$' .
 ```
 
 To run the Registry checks locally on Linux amd64, fetch the tag and put the
