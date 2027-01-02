@@ -10,9 +10,11 @@ The tested CLI is [1.17.0-alpha20260827](https://releases.hashicorp.com/terrafor
 Terraform 1.17.3 stable cannot load this block. The development build is
 installed locally from source.
 
-See [Terraform CLI support](docs/guides/cli-support.md) for the tested
-commands, flags and limitations in both encryption modes. In particular,
-the pinned CLI cannot migrate state **into** a new Git branch. A first
+Check [Git provider capabilities](docs/guides/provider-support.md) for
+branch selection, locking, key management and known provider issues.
+See [Terraform CLI support](docs/guides/cli-support.md) for tested
+commands and flags in both encryption modes.
+The pinned CLI cannot migrate state **into** a new Git branch. A first
 `state push` to a new branch can change the lineage and reset the serial.
 
 ```hcl
