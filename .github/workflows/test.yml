@@ -54,89 +54,15 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Test ${{ matrix.platform }}
     needs: package
     # Ordinary PRs and main pushes build from source. Releases require the exact ZIPs.
     if: >-
       !cancelled() && (github.event_name != 'workflow_dispatch' ||
       (needs.package.result == 'success' && needs.package.outputs.archives != ''))
-    strategy:
-      # Report failures independently on each native OS.
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            platform: linux_amd64
-          - runner: macos-latest
-            platform: darwin_arm64
-          - runner: windows-latest
-            platform: windows_amd64
-    runs-on: ${{ matrix.runner }}
-    services:
-      moto:
-        # Only Linux uses Docker and runs the S3 import suite.
-        image: ${{ matrix.platform == 'linux_amd64' && 'motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219' || '' }}
-        # Only this runner needs the disposable S3 endpoint.
-        ports:
-          - "127.0.0.1::5000"
-        options: >-
-          --health-cmd "curl -fsS http://127.0.0.1:5000/"
-          --health-interval 2s --health-timeout 3s --health-retries 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Tests use local bare repositories and need no checkout credentials.
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: .go-version
-      - uses: ./.github/actions/terraform-alpha
-        with:
-          platform: ${{ matrix.platform }}
-      - name: Check Terraform formatting
-        if: runner.os == 'Linux'
-        run: terraform fmt -check -recursive examples
-      - uses: tonypottera24/github-actions/actions/check-go-quality@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
-        if: runner.os == 'Linux'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'workflow_dispatch'
-        with:
-          artifact-ids: ${{ needs.package.outputs.archives }}
-          path: dist
-      - name: Select the packaged provider
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          TAG: ${{ inputs.tag }}
-        run: echo "TF_ACC_RELEASE=${TAG#v}" >> "$GITHUB_ENV"
-      - name: Install Linux Secret Service test dependencies
-        if: runner.os == 'Linux'
-        run: |
-          # Use the Azure HTTPS mirror for both regular and security updates.
-          sudo sed -i 's|^URIs: .*|URIs: https://azure.archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update
-          # Each test starts its own session without desktop login integration.
-          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
-      - name: Test Git transactions and Terraform CLI
-        id: go-tests
-        if: runner.os == 'Linux'
-        uses: tonypottera24/github-actions/actions/run-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
-        env:
-          TF_ACC: "1"
-          TF_ACC_MOTO_PORT: ${{ job.services.moto.ports['5000'] }}
-        with:
-          race: 'true'
-      - name: Report Go coverage
-        if: runner.os == 'Linux'
-        uses: tonypottera24/github-actions/actions/report-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
-        with:
-          profile: ${{ steps.go-tests.outputs.profile }}
-          minimum: '85'
-      - name: Test native desktop keyring and encrypted Git state
-        if: runner.os != 'Linux'
-        env:
-          TF_ACC: "1"
-        run: go test -count=1 -v -run '^TestDesktopKeyring$' .
+    uses: ./.github/workflows/platforms.yml
+    with:
+      tag: ${{ inputs.tag }}
+      archives: ${{ needs.package.outputs.archives }}
 
   provider:
     # Keep the required check stable and fail it even when a prerequisite was skipped.
