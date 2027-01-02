@@ -326,14 +326,40 @@ job can publish a GitHub prerelease. Never replace a published archive.
 For initial [Registry publication](https://developer.hashicorp.com/terraform/registry/providers/publishing),
 add the public key under the publisher's namespace and select the repository.
 Verify that a clean checkout installs the exact signed version without a
-filesystem mirror. Later releases use the Registry webhook.
+filesystem mirror. The Terraform Cloud GitHub App delivers later release
+events to the Registry.
 
 ### Verify Registry publication
 
-Check the [version list](https://registry.terraform.io/v1/providers/tonypottera24/git/versions)
-and the new version's documentation. Compare all six platform checksums
-from the Registry download metadata with the signed release. Test a clean
-install with the exact version pin and verify the signing key.
+Run [Verify Registry publication](.github/workflows/verify-registry.yml)
+from `main` with an existing alpha tag. For example, to check alpha.7, run
+
+```sh
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7
+```
+
+The workflow checks public data once. It has read access to repository
+contents and does not publish, resync or use signing credentials. The run
+log records the time, tag commit, HTTP status and result for each check.
+
+- Check the [version list](https://registry.terraform.io/v1/providers/tonypottera24/git/versions)
+  and the exact version separately. Compare each Registry document with its
+  contents at the tag.
+- Verify the release signature against the checked-in public key, then check
+  the manifest, all six ZIPs and the Registry download metadata.
+- Run `terraform init -backend=false` with an exact version pin in a fresh
+  Linux amd64 directory. Compare the installed executable with the signed
+  archive. No provider mirror, plugin cache or existing state is used.
+
+To run the same test locally on Linux amd64, fetch the tag and put the
+pinned Terraform CLI, Go, Git, `gpg` and `gpgv` on `PATH`.
+
+```sh
+TF_REGISTRY_TAG=v0.1.0-alpha.7 go test -count=1 -v -run '^TestRegistryPublication$' .
+```
+
+Save the run link before any manual resync. A later passing run confirms
+availability at that time. It cannot establish automatic delivery.
 
 If a version is missing, check the GitHub tag, release assets and signature
 first. Record any delivery error in the HCP version history before a
