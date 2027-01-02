@@ -15,6 +15,7 @@ import (
 // checks inspect the same bytes a downstream consumer would receive.
 type cliRoot string
 
+// Return stdout on success and the diagnostic on an expected failure.
 func (root cliRoot) invoke(t *testing.T, command, stdin, wantError string) string {
 	t.Helper()
 	// Test arguments, including generated lock IDs, contain no whitespace.
@@ -28,10 +29,12 @@ func (root cliRoot) invoke(t *testing.T, command, stdin, wantError string) strin
 		if err != nil {
 			t.Fatalf("terraform %s: %v\n%s", command, err, &stderr)
 		}
-	} else if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), wantError) {
+		return strings.TrimSpace(string(out))
+	}
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), wantError) {
 		t.Fatalf("terraform %s: want exit 1 with %q, got %v\n%s", command, wantError, err, &stderr)
 	}
-	return strings.TrimSpace(string(out))
+	return stderr.String()
 }
 
 func (root cliRoot) run(t *testing.T, command string) string {
@@ -39,9 +42,9 @@ func (root cliRoot) run(t *testing.T, command string) string {
 	return root.invoke(t, command, "", "")
 }
 
-func (root cliRoot) reject(t *testing.T, command, reason string) {
+func (root cliRoot) reject(t *testing.T, command, reason string) string {
 	t.Helper()
-	root.invoke(t, command, "", reason)
+	return root.invoke(t, command, "", reason)
 }
 
 func checkNativeCLI(t *testing.T, config []byte, public string, newClient func() *branchStore) {

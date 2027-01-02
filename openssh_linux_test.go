@@ -97,7 +97,10 @@ done
 
 			for _, phase := range []string{"prepared", "committed"} {
 				t.Run("apply "+phase, func(t *testing.T) {
-					checkInterruptedApply(t, remote, hcl, public, b, phase)
+					checkInterruptedApply(t, remote, hcl, public, b, phase, false)
+				})
+				t.Run("outage "+phase, func(t *testing.T) {
+					checkInterruptedApply(t, remote, hcl, public, b, phase, true)
 				})
 			}
 		})
@@ -119,8 +122,8 @@ func checkDeniedLock(t *testing.T, remote string, root cliRoot, state string) {
 }
 
 // Target a change to one path, so a state write can be interrupted without
-// disturbing the preceding lock or subsequent unlock. Return the proposed tip.
-func interruptPush(t *testing.T, remote, phase, path string, run func()) string {
+// disturbing the preceding lock. Record both sides of that ref update.
+func interruptPush(t *testing.T, remote, phase, path string, run func()) (old, proposed string) {
 	t.Helper()
 	writeFile(t, filepath.Join(remote, "hooks/reference-transaction"), fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -132,9 +135,10 @@ changed=$(git diff-tree -r --name-only "$old" "$new" -- %s)
 # Both the lock acquisition and the locked state write must carry the lock.
 git cat-file -e "$new:%s"
 set -- $SSH_CLIENT
-# Disconnect this session once, then allow readback and cleanup.
+# Block reconnects before signaling the SSH server to drop this session.
 rm hooks/reference-transaction
-echo "$new" > disconnecting
+if [ -f outage-on-drop ]; then mv outage-on-drop offline; fi
+echo "$old $new" > disconnecting
 mv disconnecting "drop-$2"
 timeout 5 sh -c 'while test -f "$1"; do sleep 0.01; done' sh "drop-$2"
 # Abort a prepared transaction. Git ignores the result after commit.
@@ -149,10 +153,14 @@ exit 1
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(data))
+	tips := strings.Fields(string(data))
+	if len(tips) != 2 {
+		t.Fatal("missing interrupted ref update")
+	}
+	return tips[0], tips[1]
 }
 
-func checkInterruptedApply(t *testing.T, remote string, hcl []byte, public string, peer cliRoot, phase string) {
+func checkInterruptedApply(t *testing.T, remote string, hcl []byte, public string, peer cliRoot, phase string, outage bool) {
 	t.Helper()
 	const branch = "state/demo"
 	path := plainStateFile
@@ -163,52 +171,115 @@ func checkInterruptedApply(t *testing.T, remote string, hcl []byte, public strin
 	original := decodeSnapshot(t, before)
 	id := original.resource(t, "example").Instances[0].Attributes.ID
 	start := runCommand(t, remote, "git", "rev-parse", branch)
-	value := "apply " + phase
+	// Every committed case must make a distinct in-place change.
+	value := t.Name()
 	changed := strings.Replace(string(hcl), "hello from Git", value, 1)
 	writer := cliRoot(checkout(t, []byte(changed), public))
-	proposed := interruptPush(t, remote, phase, path, func() {
+	if outage {
+		writeFile(t, filepath.Join(remote, "outage-on-drop"), "", 0600)
+	}
+	var diagnostic string
+	held, proposed := interruptPush(t, remote, phase, path, func() {
 		const apply = "apply -input=false -auto-approve -no-color"
-		if phase == "prepared" {
+		switch {
+		case outage:
+			diagnostic = writer.reject(t, apply, "cannot confirm push")
+		case phase == "prepared":
 			writer.reject(t, apply, "was not confirmed")
-		} else {
+		default:
 			writer.run(t, apply)
 		}
 	})
-
-	runCommand(t, remote, "git", "merge-base", "--is-ancestor", start, branch)
-	writes := runCommand(t, remote, "git", "rev-list", start+".."+branch, "--", path)
-	if runCommand(t, remote, "git", "ls-tree", "--name-only", branch, "--", lockFile) != "" {
-		t.Fatal("interrupted apply left a lock")
-	}
-	current := peer.run(t, "state pull")
-	location := "Git"
-	if phase == "prepared" {
-		if writes != "" || current != before {
-			t.Fatal("rejected state push changed the remote snapshot")
+	if outage {
+		// The writer has exited. Restore access without retrying the apply.
+		if err := os.Remove(filepath.Join(remote, "offline")); err != nil {
+			t.Fatal(err)
 		}
+		if !strings.Contains(strings.Join(strings.Fields(diagnostic), " "), "cannot confirm push of "+proposed) {
+			t.Fatal("apply did not identify the unconfirmed commit")
+		}
+	}
+
+	// Inspect the history available to the second checkout. A rejected
+	// commit can still exist in the server's object database.
+	runCommand(t, string(peer), "git", "fetch", "--no-tags", "origin", "refs/heads/"+branch)
+	tip := runCommand(t, string(peer), "git", "rev-parse", "--verify", "FETCH_HEAD")
+	runCommand(t, string(peer), "git", "merge-base", "--is-ancestor", start, tip)
+	current := peer.run(t, "state pull")
+	checkUpdate := func(raw, location string) uint64 {
+		t.Helper()
+		updated := decodeSnapshot(t, raw)
+		attrs := updated.resource(t, "example").Instances[0].Attributes
+		if updated.Lineage != original.Lineage || attrs.ID != id || updated.Serial <= original.Serial {
+			t.Fatalf("expected unchanged lineage and resource ID with a higher serial in %s", location)
+		}
+		var input struct{ Value string }
+		if err := json.Unmarshal(attrs.Input, &input); err != nil || input.Value != value {
+			t.Fatalf("missing updated terraform_data input in %s", location)
+		}
+		t.Logf("serial %d -> %d in %s", original.Serial, updated.Serial, location)
+		return updated.Serial
+	}
+	var recovered uint64
+	if phase == "prepared" || outage {
 		recovery, err := os.ReadFile(filepath.Join(string(writer), "errored.tfstate"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The peer still has the original configuration and snapshot.
-		current, location = string(recovery), "errored.tfstate"
+		recovered = checkUpdate(string(recovery), "errored.tfstate")
+	}
+	writes := runCommand(t, string(peer), "git", "rev-list", start+".."+tip, "--", path)
+	if phase == "prepared" {
+		if writes != "" || current != before {
+			t.Fatal("rejected state push changed the remote snapshot")
+		}
 	} else {
-		if proposed == "" || writes != proposed {
+		if writes != proposed {
 			t.Fatal("expected only the proposed state update in Git history")
+		}
+		if serial := checkUpdate(current, "Git"); outage && serial != recovered {
+			t.Fatal("remote and recovery serials differ")
 		}
 		writeFile(t, filepath.Join(string(peer), "main.tf"), changed, 0600)
 	}
-	updated := decodeSnapshot(t, current)
-	attrs := updated.resource(t, "example").Instances[0].Attributes
-	if updated.Lineage != original.Lineage || attrs.ID != id || updated.Serial <= original.Serial {
-		t.Fatalf("expected unchanged lineage and resource ID with a higher serial in %s", location)
+	if outage {
+		expected := held
+		if phase == "committed" {
+			expected = proposed
+		}
+		if tip != expected {
+			t.Fatal("unexpected branch tip after the outage")
+		}
+		unlockAfterOutage(t, peer, remote, branch, held, tip)
 	}
-	var input struct{ Value string }
-	if err := json.Unmarshal(attrs.Input, &input); err != nil || input.Value != value {
-		t.Fatalf("missing updated terraform_data input in %s", location)
+	if runCommand(t, remote, "git", "ls-tree", "--name-only", branch, "--", lockFile) != "" {
+		t.Fatal("interrupted apply left a lock")
 	}
 	peer.run(t, "plan -input=false -detailed-exitcode -no-color")
-	t.Logf("%d Git state updates, serial %d -> %d in %s", len(strings.Fields(writes)), original.Serial, updated.Serial, location)
+	t.Logf("%d Git state updates", len(strings.Fields(writes)))
+}
+
+// The interrupted push records the commit under which the writer held the
+// lock. Compare its lock with the one at the reviewed tip before unlocking.
+func unlockAfterOutage(t *testing.T, peer cliRoot, remote, branch, held, expected string) {
+	t.Helper()
+	if runCommand(t, remote, "git", "rev-parse", branch) != expected {
+		t.Fatal("branch changed during recovery review")
+	}
+	id := lockIDAt(t, string(peer), held)
+	if lockIDAt(t, remote, branch) != id {
+		t.Fatal("refusing to release another writer's lock")
+	}
+	// Keep the lock ID out of command diagnostics, including on failure.
+	cmd := exec.CommandContext(t.Context(), "terraform", "force-unlock", "-force", id)
+	cmd.Dir = string(peer)
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("failed to release the stopped writer's lock: %v", err)
+	}
+	runCommand(t, remote, "git", "merge-base", "--is-ancestor", expected, branch)
+	if runCommand(t, remote, "git", "diff-tree", "-r", "--name-only", expected, branch) != lockFile {
+		t.Fatal("releasing the abandoned lock changed more than the lock file")
+	}
 }
 
 // Use the same SSH URL as the other fixtures, but run the real OpenSSH client
@@ -243,6 +314,7 @@ func openSSH(t *testing.T, remote string) {
 set -eu
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cd "$TEST_REMOTE"
+if [ "$1" = client ] && [ -f offline ]; then exit 1; fi
 case "$SSH_ORIGINAL_COMMAND" in
   "git-upload-pack 'state.git'") exec git-upload-pack . ;;
   "git-receive-pack 'state.git'")
