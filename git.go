@@ -32,6 +32,10 @@ func branchRef(ctx context.Context, name string) (string, error) {
 	if name == "" || strings.HasPrefix(name, "-") {
 		return "", errors.New("provide a valid state branch name")
 	}
+	// Stripping a pasted ref could silently redirect an existing nested branch.
+	if strings.HasPrefix(name, "refs/") {
+		return "", errors.New("use a short branch name such as state/demo. Names starting with refs/ are not allowed. Verify the intended state branch before changing an existing configuration")
+	}
 	ref := "refs/heads/" + name
 	if _, err := git(ctx, "", nil, "check-ref-format", ref); err != nil {
 		return "", errors.New("cannot validate the state branch name with git check-ref-format")

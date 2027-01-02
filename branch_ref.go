@@ -23,7 +23,7 @@ func (branchRefFunction) Definition(_ context.Context, _ function.DefinitionRequ
 	r.Definition = function.Definition{
 		Summary: "Validate a short Git branch name and return its full refs/heads/ reference.",
 		Parameters: []function.Parameter{
-			function.StringParameter{Name: "branch", Description: "A short branch name such as state/network."},
+			function.StringParameter{Name: "branch", Description: "A short branch name such as state/network. Names starting with refs/ are rejected."},
 		},
 		Return: function.StringReturn{},
 	}

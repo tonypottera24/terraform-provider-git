@@ -33,6 +33,27 @@ On the tested CLI, `terraform validate` skipped the state store validation
 RPC. Calling that RPC directly also missed the invalid name. Initialization
 still rejected it before state access.
 
+## Check branch names before upgrading
+
+The development build reserves the leading `refs/` prefix. Use short
+names such as `state/demo` in `git_branch`, `branch_ref` and the `-branch`
+flag for `doctor`, `import-s3`, `rekey` and `migrate`. Each rejects full
+refs before contacting the remote. Neither `require_existing` nor the
+presence of a branch with that literal name changes the rule.
+
+**If your configured branch name starts with `refs/`, pause writers before
+changing it.** In alpha.6, `branch = "refs/heads/state/demo"` addresses
+`refs/heads/refs/heads/state/demo`. Removing the prefix would select
+`refs/heads/state/demo`, which may contain a different state or be missing.
+The provider never renames a branch or moves its snapshot on upgrade.
+
+Identify the authoritative full ref and record its unlocked commit before
+upgrading. If its short name starts with `refs/`, arrange a separate move
+to an unused short name first. Before the first plan, run
+[`doctor`](../index.md#check-an-existing-branch) on the destination and
+compare its commit ID with the one you recorded. Keep writers paused until
+a plan matches the expected resources.
+
 ## Understand the storage limits
 
 Review the limits of each operation before choosing your

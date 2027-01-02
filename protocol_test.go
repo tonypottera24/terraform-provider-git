@@ -14,6 +14,10 @@ func TestBranchRefFunction(t *testing.T) {
 	server := providerserver.NewProtocol6(gitProvider{})()
 	for _, tc := range []struct{ argument, want string }{
 		{`"state/network"`, "refs/heads/state/network"},
+		{`"team/refs/heads/network"`, "refs/heads/team/refs/heads/network"},
+		{`"refs/heads/state/network"`, ""},
+		{`"refs/tags/network"`, ""},
+		{`"refs/remotes/origin/network"`, ""},
 		{`"state/../main"`, ""},
 	} {
 		result, err := server.CallFunction(ctx, &rpc.CallFunctionRequest{

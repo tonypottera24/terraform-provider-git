@@ -44,7 +44,7 @@ func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaRe
 	r.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
 		"encrypt":          schema.BoolAttribute{Optional: true, Description: "Encrypt snapshots with age (default true). Set false to commit plaintext state and sensitive values to Git history."},
 		"require_existing": schema.BoolAttribute{Optional: true, Description: "Require the remote branch to exist. Defaults to false."},
-		"branch":           schema.StringAttribute{Required: true, Description: "Dedicated state branch, e.g. state/network."},
+		"branch":           schema.StringAttribute{Required: true, Description: "Short name of the dedicated state branch, e.g. state/network. Names starting with refs/ are rejected."},
 		"remote":           schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
 	}}
 }

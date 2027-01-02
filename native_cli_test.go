@@ -54,6 +54,29 @@ func checkNativeCLI(t *testing.T, config []byte, public string, newClient func()
 	a.run(t, "apply -auto-approve")
 	b := cliRoot(checkout(t, config, public))
 	before := b.run(t, "state pull")
+	t.Run("full ref", func(t *testing.T) {
+		// Older versions accepted the full ref as a literal short name.
+		// Reject it even if the resulting nested branch already exists.
+		const ref = "refs/heads/state/demo"
+		const nested = "refs/heads/" + ref
+		tip := runCommand(t, remote, "git", "show-ref", "--verify", "--hash", ref)
+		for _, exists := range []bool{false, true} {
+			if exists {
+				runCommand(t, remote, "git", "update-ref", nested, tip)
+				defer runCommand(t, remote, "git", "update-ref", "-d", nested, tip)
+			}
+			refs := runCommand(t, remote, "git", "for-each-ref")
+			for _, guard := range []string{"false", "true"} {
+				block := `branch = "refs/heads/state/demo"` + "\n    require_existing = " + guard
+				hcl := bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(block), 1)
+				root := cliRoot(writeRoot(t, hcl, public))
+				root.reject(t, "init -input=false -no-color", "short branch name")
+			}
+			if runCommand(t, remote, "git", "for-each-ref") != refs {
+				t.Fatal("a rejected branch name changed remote refs")
+			}
+		}
+	})
 	t.Run("read", func(t *testing.T) {
 		refs := runCommand(t, remote, "git", "for-each-ref")
 		checkInspection(t, b)
