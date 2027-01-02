@@ -111,9 +111,14 @@ jobs:
           actual=$(openssl dgst -sha256 -r "$directory/$archive" | cut -d ' ' -f 1)
           test -n "$expected"
           test "$actual" = "$expected"
-          binary=terraform
-          if [[ "$RUNNER_OS" == Windows ]]; then binary=terraform.exe; fi
-          unzip -q "$directory/$archive" "$binary" -d "$RUNNER_TEMP/bin"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Windows Git Bash lacks unzip. The hosted image includes Python.
+            binary=terraform.exe
+            python -I -m zipfile -e "$directory/$archive" "$RUNNER_TEMP/bin"
+          else
+            binary=terraform
+            unzip -q "$directory/$archive" "$binary" -d "$RUNNER_TEMP/bin"
+          fi
           "$RUNNER_TEMP/bin/$binary" version -json | jq -e --arg v "$version" --arg p "$PLATFORM" \
             '.terraform_version == $v and .platform == $p'
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
