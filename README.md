@@ -150,6 +150,11 @@ A plan that acquires a lock adds commits even if no resources change.
 
 ## State and locks
 
+See the [state size benchmark](benchmarks/state-size.md) for the time,
+memory, Git traffic and storage growth of repeated plans and writes.
+The report includes measurements for both encryption modes and a local
+reproduction procedure.
+
 - By default the first lock creates an independent branch. Each lock,
   checkpoint and unlock appends a commit. While locked, the branch contains
   `terraform.tflock` with a lock ID, operation and timestamp. Git history
