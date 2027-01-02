@@ -84,6 +84,7 @@ func exampleConfig(t *testing.T, pin string) []byte {
 // and force-unlock from a different checkout. Only the SSH transport is local.
 func TestTerraform(t *testing.T) {
 	config, toolPath := terraformFixture(t)
+	t.Run("local backups", checkLocalBackups)
 	remote := repository(t)
 	key, teammate := identity(t), identity(t)
 	t.Setenv(keyEnv, key.String())

@@ -300,6 +300,7 @@ func (root cliRoot) edit(t *testing.T, remote string, reader *client, command st
 	tip := runCommand(t, remote, "git", "rev-parse", reader.ref)
 	before := root.run(t, "state pull")
 	root.run(t, command)
+	root.checkBackup(t, command, before, false)
 	runCommand(t, remote, "git", "merge-base", "--is-ancestor", tip, reader.ref)
 	path := stateFile
 	if reader.plaintext {
@@ -355,6 +356,14 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string, owner *branchStore) {
 	if !strings.Contains(a.run(t, "show stale.tfplan"), "No changes") {
 		t.Fatal("unexpected initial plan")
 	}
+	// Unlike rm and replace-provider, mv rejects the local-only backup option.
+	a.reject(t, "state mv -backup=manual.backup terraform_data.example terraform_data.moved", "State store initialization required")
+	if _, err := os.Stat(filepath.Join(string(a), "manual.backup")); !os.IsNotExist(err) {
+		t.Fatal("could not confirm the rejected move left the backup path unused")
+	}
+	if b.run(t, "state pull") != before {
+		t.Fatal("rejected move changed the snapshot")
+	}
 	a.edit(t, remote, owner.client, "state mv terraform_data.example terraform_data.moved")
 	moved := checkWrite("moved")
 	if moved.Instances[0].Attributes.ID != initialID {
@@ -396,7 +405,7 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string, owner *branchStore) {
 	}
 	// Compare the recipients and unlocked state to the tip before removal.
 	runCommand(t, remote, "git", "diff", "--exit-code", oldTip, "state/demo", "--", recipientsFile, lockFile)
-	history := a.edit(t, remote, owner.client, "state rm terraform_data.example")
+	history := a.edit(t, remote, owner.client, "state rm -backup=manual.backup terraform_data.example")
 	checkWrite("")
 	if history.Lineage != previous.Lineage || history.Serial >= previous.Serial {
 		t.Fatal("expected an earlier snapshot of this lineage")
@@ -414,13 +423,11 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string, owner *branchStore) {
 		t.Fatal("taint remained")
 	}
 	// Only rewrite the address. Never install or execute the placeholder.
-	const old = "terraform.io/builtin/terraform"
-	const temporary = "example.com/testing/provider"
-	a.edit(t, remote, owner.client, "state replace-provider -auto-approve "+old+" "+temporary)
-	if !strings.Contains(checkWrite("example").Provider, temporary) {
+	a.edit(t, remote, owner.client, "state replace-provider -auto-approve "+builtinAddr+" "+placeholderAddr)
+	if !strings.Contains(checkWrite("example").Provider, placeholderAddr) {
 		t.Fatal("provider address unchanged")
 	}
-	a.edit(t, remote, owner.client, "state replace-provider -auto-approve "+temporary+" "+old)
+	a.edit(t, remote, owner.client, "state replace-provider -auto-approve -backup=manual.backup "+placeholderAddr+" "+builtinAddr)
 	if checkWrite("example").Provider != initial.Provider {
 		t.Fatal("failed to restore original provider address")
 	}
