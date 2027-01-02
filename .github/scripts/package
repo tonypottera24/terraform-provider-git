@@ -3,8 +3,16 @@
 set -euo pipefail
 tag=${1:?supply a release tag}
 prerelease=$(go run ./.github/scripts/release-tag "$tag")
-[[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]]
-[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+if [[ $# == 2 && $2 == --snapshot ]]; then
+  # Only the fixture test passes this separate argument. A release always needs a real tag.
+  [[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]
+  flags=(--snapshot --skip=sign)
+else
+  [[ $# == 1 ]]
+  [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]]
+  [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+  flags=(--skip=publish)
+fi
 
 tool="$RUNNER_TEMP/goreleaser"
 mkdir -p "$tool"
@@ -17,7 +25,7 @@ mkdir -p "$tool"
   echo "64e922d54505a8ac65e01b8d494833092c28310c49f4601a41a9d5bc7cda8553  $file" | sha256sum -c -
   tar -xzf "$file" goreleaser
 )
-GORELEASER_CURRENT_TAG="$tag" "$tool/goreleaser" release --skip=publish
+GORELEASER_CURRENT_TAG="$tag" "$tool/goreleaser" release "${flags[@]}"
 prefix="terraform-provider-git_${tag#v}"
 cp terraform-registry-manifest.json "dist/${prefix}_manifest.json"
 cd dist
