@@ -1,0 +1,32 @@
+name: Verify Registry publication
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published provider tag, for example v0.1.0-alpha.7
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify public packages, documentation and installation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Read documents and the manifest from the selected tag without running its code.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - uses: ./.github/actions/terraform-alpha
+        with:
+          platform: linux_amd64
+      - name: Check signed release and install directly from the Registry
+        env:
+          TF_REGISTRY_TAG: ${{ inputs.tag }}
+        run: go test -count=1 -v -run '^TestRegistryPublication$' .

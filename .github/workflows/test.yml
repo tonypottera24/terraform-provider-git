@@ -90,38 +90,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: ./.github/actions/terraform-alpha
         with:
-          path: ${{ runner.temp }}/terraform-archive
-          key: terraform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.terraform-version', '.github/terraform.sha256') }}
-      - name: Install and verify Terraform alpha
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          version=$(tr -d '\r\n' < .terraform-version)
-          archive="terraform_${version}_${PLATFORM}.zip"
-          directory="$RUNNER_TEMP/terraform-archive"
-          mkdir -p "$directory" "$RUNNER_TEMP/bin"
-          if [[ ! -f "$directory/$archive" ]]; then
-            curl -fsSL "https://releases.hashicorp.com/terraform/$version/$archive" -o "$directory/$archive"
-          fi
-          # Check the selected platform even on cache hits. Windows checkouts may use CRLF.
-          expected=$(tr -d '\r' < .github/terraform.sha256 | awk -v file="$archive" '$2 == file { print $1 }')
-          actual=$(openssl dgst -sha256 -r "$directory/$archive" | cut -d ' ' -f 1)
-          test -n "$expected"
-          test "$actual" = "$expected"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # Windows Git Bash lacks unzip. The hosted image includes Python.
-            binary=terraform.exe
-            python -I -m zipfile -e "$directory/$archive" "$RUNNER_TEMP/bin"
-          else
-            binary=terraform
-            unzip -q "$directory/$archive" "$binary" -d "$RUNNER_TEMP/bin"
-          fi
-          "$RUNNER_TEMP/bin/$binary" version -json | jq -e --arg v "$version" --arg p "$PLATFORM" \
-            '.terraform_version == $v and .platform == $p'
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          platform: ${{ matrix.platform }}
       - name: Check Terraform formatting
         if: runner.os == 'Linux'
         run: terraform fmt -check -recursive examples
