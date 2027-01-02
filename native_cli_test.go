@@ -487,18 +487,8 @@ func recoverBinding(t *testing.T, a, b cliRoot, remote string, owner *branchStor
 	runCommand(t, remote, "git", "diff", "--exit-code", reviewed, tip(), "--", recipientsFile, lockFile)
 }
 
-func checkMigration(t *testing.T, a cliRoot, config []byte, public, remote, before string) {
-	// state migrate installs the store provider itself. Supply the dependency
-	// lock from init, leaving the destination root otherwise uninitialized.
-	lock, err := os.ReadFile(filepath.Join(string(a), ".terraform.lock.hcl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pin := os.Getenv("TF_ACC_RELEASE")
-	if pin == "" {
-		pin = version
-	}
-	fromGit := fmt.Sprintf(`state_store_provider {
+func migrationSource(pin string, encrypted bool) string {
+	return fmt.Sprintf(`state_store_provider {
   git = {
     source  = "tonypottera24/git"
     version = %q
@@ -511,7 +501,21 @@ from {
     encrypt = %t
   }
 }
-`, pin, public != "")
+`, pin, encrypted)
+}
+
+func checkMigration(t *testing.T, a cliRoot, config []byte, public, remote, before string) {
+	// state migrate installs the store provider itself. Supply the dependency
+	// lock from init, leaving the destination root otherwise uninitialized.
+	lock, err := os.ReadFile(filepath.Join(string(a), ".terraform.lock.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := os.Getenv("TF_ACC_RELEASE")
+	if pin == "" {
+		pin = version
+	}
+	fromGit := migrationSource(pin, public != "")
 	destination := func(hcl []byte, from string) cliRoot {
 		dir := writeRoot(t, hcl, public)
 		writeFile(t, filepath.Join(dir, ".terraform.lock.hcl"), string(lock), 0600)

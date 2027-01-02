@@ -251,7 +251,7 @@ check passes only when all six jobs succeed.
 
 | Runner | Native store | Test scope |
 | --- | --- | --- |
-| Linux amd64 | Secret Service | Full suite with the race detector, coverage, OpenSSH and Moto |
+| Linux amd64 | Secret Service | Full suite with the race detector, coverage, upgrades, OpenSSH and Moto |
 | Linux arm64 | Secret Service | Native key enrollment and encrypted Git state over OpenSSH |
 | macOS amd64 and arm64 | Keychain | Native key enrollment and encrypted Git state |
 | Windows amd64 and arm64 | Credential Manager | Native key enrollment and encrypted Git state |
@@ -302,6 +302,29 @@ When changing the Terraform pin, provider SDKs or release package, compare
 Run `TestTerraform` in both modes and update the relevant rows and linked
 issues. Record source and release ZIP results separately. Distinguish
 expected rejections from successful operations.
+
+### Test a provider upgrade
+
+On Linux amd64, [`TestProviderUpgrade`](upgrade_linux_test.go) creates a
+branch with a signed provider ZIP and runs `terraform state migrate -upgrade`
+on that same branch. It checks both encrypted and plaintext state. The
+upgrade must preserve the Git tip and snapshot, select the new provider
+and produce a clean plan. A second checkout tests lock contention and
+reads the next update. The serial must increase while the lineage and
+resource ID stay the same.
+
+Source CI starts from the highest published alpha on GitHub. Before signing
+a release, CI selects the highest published alpha below the candidate by
+semantic version and installs the candidate ZIP from the build artifact.
+Drafts and tags without a release do not qualify. If the previous package
+is missing or fails signature or checksum verification, publication stops.
+
+To test a source build locally, use the pinned Terraform CLI with Git, Go,
+`gpg` and `gpgv` on `PATH`. Choose a published starting tag.
+
+```sh
+TF_ACC=1 TF_ACC_UPGRADE_FROM=v0.1.0-alpha.7 go test -count=1 -v -run '^TestProviderUpgrade$' .
+```
 
 ## Publishing an alpha
 
@@ -364,6 +387,15 @@ Once verification passes, the workflow shares the six verified ZIPs with
 the same runners used for releases. Each runner installs its ZIP through a
 temporary filesystem mirror. These tests use the current test suite, so an
 older release may lack a feature it exercises.
+
+To replay a [same-branch upgrade](#test-a-provider-upgrade) between two
+published versions, specify the old tag in `upgrade_from` and the new tag
+in `tag`. This enables the native tests and adds the upgrade on Linux amd64.
+Use `-f upgrade_from=previous` for automatic selection.
+
+```sh
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7 -f upgrade_from=v0.1.0-alpha.6
+```
 
 To run the Registry checks locally on Linux amd64, fetch the tag and put the
 pinned Terraform CLI, Go, Git, `gpg` and `gpgv` on `PATH`.

@@ -19,12 +19,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
 	registryAPI = "https://registry.terraform.io/v1/providers/tonypottera24/git"
 	releaseRepo = "https://github.com/tonypottera24/terraform-provider-git"
 )
+
+var alphaTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$`)
+
+func isAlphaTag(tag string) bool {
+	return alphaTag.MatchString(tag) && semver.IsValid(tag)
+}
 
 var releasePlatforms = []string{
 	"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64",
@@ -48,7 +56,7 @@ func TestRegistryPublication(t *testing.T) {
 	if !requested {
 		t.Skip("set TF_REGISTRY_TAG to check a published GitHub release")
 	}
-	if !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$`).MatchString(tag) {
+	if !isAlphaTag(tag) {
 		t.Fatal("expected a published tag such as v0.1.0-alpha.7")
 	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
@@ -56,8 +64,6 @@ func TestRegistryPublication(t *testing.T) {
 	}
 	ref := "refs/tags/" + tag
 	version := strings.TrimPrefix(tag, "v")
-	prefix := "terraform-provider-git_" + version + "_"
-	base := releaseRepo + "/releases/download/" + tag + "/"
 	dir := t.TempDir()
 	t.Logf("%s at %s, checked %s", tag, runCommand(t, ".", "git", "rev-parse", "--verify", ref+"^{commit}"), time.Now().UTC().Format(time.RFC3339))
 
@@ -86,20 +92,15 @@ func TestRegistryPublication(t *testing.T) {
 		checkRegistryDocs(t, ref, version)
 	})
 
-	sums := prefix + "SHA256SUMS"
-	release := publishedRelease{base: base, prefix: prefix}
+	var release publishedRelease
 	if !t.Run("signed_checksums", func(t *testing.T) {
-		for _, name := range []string{sums, sums + ".sig"} {
-			savePublicFile(t, base+name, filepath.Join(dir, name))
-		}
-		release.signer = verifyReleaseSignature(t, dir, sums)
-		release.digests = releaseChecksums(t, filepath.Join(dir, sums), prefix)
+		release = signedRelease(t, tag)
 	}) {
 		t.Fatal("cannot verify packages or install without trusted checksums")
 	}
 	t.Run("manifest", func(t *testing.T) {
-		name := prefix + "manifest.json"
-		data := publicBytes(t, base+name)
+		name := release.prefix + "manifest.json"
+		data := publicBytes(t, release.base+name)
 		if fmt.Sprintf("%x", sha256.Sum256(data)) != release.digests[name] || !bytes.Equal(data, taggedFile(t, ref, "terraform-registry-manifest.json")) {
 			t.Fatal("manifest differs from the signed release or tag")
 		}
@@ -115,7 +116,6 @@ func TestRegistryPublication(t *testing.T) {
 		archives = dest
 	}
 	for _, platform := range releasePlatforms {
-		name := prefix + platform + ".zip"
 		t.Run(platform, func(t *testing.T) {
 			osName, arch, _ := strings.Cut(platform, "_")
 			metadata := t.Run("registry", func(t *testing.T) {
@@ -125,11 +125,9 @@ func TestRegistryPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			path := filepath.Join(archives, name)
+			var path string
 			archive := t.Run("archive", func(t *testing.T) {
-				if savePublicFile(t, base+name, path) != release.digests[name] {
-					t.Fatal("ZIP does not match the signed checksum")
-				}
+				path = release.download(t, platform, archives)
 			})
 			if platform == "linux_amd64" {
 				t.Run("direct_install", func(t *testing.T) {
@@ -141,6 +139,32 @@ func TestRegistryPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func signedRelease(t *testing.T, tag string) publishedRelease {
+	t.Helper()
+	dir := t.TempDir()
+	r := publishedRelease{
+		base:   releaseRepo + "/releases/download/" + tag + "/",
+		prefix: "terraform-provider-git_" + strings.TrimPrefix(tag, "v") + "_",
+	}
+	sums := r.prefix + "SHA256SUMS"
+	for _, name := range []string{sums, sums + ".sig"} {
+		savePublicFile(t, r.base+name, filepath.Join(dir, name))
+	}
+	r.signer = verifyReleaseSignature(t, dir, sums)
+	r.digests = releaseChecksums(t, filepath.Join(dir, sums), r.prefix)
+	return r
+}
+
+func (r publishedRelease) download(t *testing.T, platform, dir string) string {
+	t.Helper()
+	name := r.prefix + platform + ".zip"
+	path := filepath.Join(dir, name)
+	if savePublicFile(t, r.base+name, path) != r.digests[name] {
+		t.Fatal("ZIP does not match the signed checksum")
+	}
+	return path
 }
 
 // Only request known public endpoints. Never follow a URL provided in a

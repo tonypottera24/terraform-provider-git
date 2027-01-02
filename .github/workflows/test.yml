@@ -63,6 +63,8 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
       archives: ${{ needs.package.outputs.archives }}
+      # Both source CI and the pre-signing gate exercise an actual published predecessor.
+      upgrade_from: previous
 
   provider:
     # Keep the required check stable and fail it even when a prerequisite was skipped.

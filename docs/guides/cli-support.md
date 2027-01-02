@@ -44,10 +44,12 @@ Removing the prefix can select a different state. If you still use alpha.5,
 follow the [alpha.6 guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.6/docs/guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch)
 first.
 
-The upgrade check used the signed alpha.6 Linux amd64 package and a local
-alpha.7 build. In both modes the Git tip and state bytes stayed unchanged
-through the upgrade. The next plan reported no changes. A subsequent
-update advanced the serial and preserved the lineage and resource ID.
+The [upgrade test](https://github.com/tonypottera24/terraform-provider-git/blob/main/upgrade_linux_test.go)
+passed with both signed Linux amd64 packages in encrypted and plaintext
+mode. The Git tip and state bytes stayed unchanged through the upgrade.
+The next plan reported no changes. A competing plan identified the held
+lock. After unlock, an update advanced the serial from 1 to 2 and preserved
+the lineage and resource ID.
 
 Pause all writers. Record the remote tip and protect the output of
 `terraform state pull` as plaintext. Keep the same SSH remote, branch,
