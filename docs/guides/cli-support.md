@@ -47,7 +47,7 @@ For a one-time S3 copy, see [Import state from S3](import-s3.md).
 | `plan`, `apply` | Pass | Direct apply, saved plan, no-change plan and stale plan rejection after a state edit. |
 | `plan -target`, `plan -replace`, `plan -destroy` | Pass | Plan creation only. Inspect proposed replacements and deletions before applying. |
 | `plan -refresh-only`, `apply -refresh-only`, `refresh` | Pass | The no-drift fixture preserved the snapshot. |
-| `import`, `taint`, `untaint`, `destroy` | Pass | A second checkout saw the imported ID, taint changes and the final empty state. |
+| `import`, `taint`, `untaint`, `destroy` | Pass | A second checkout saw the recovered ID, taint changes and final empty state. Import stopped on a held lock or an occupied address. |
 | `plan -lock-timeout`, `apply -lock-timeout` | Limited | A busy lock can fail immediately. The holder keeps its lock. [Issue #8](https://github.com/tonypottera24/terraform-provider-git/issues/8) |
 | `plan -lock=false`, `apply -lock=false` | Unsafe for writes | An unlocked plan can read. An unlocked apply created test resources, failed to persist and left a local `errored.tfstate`. Secure that file and reconcile actual resources before retrying. |
 | `force-unlock` | Pass | A matching ID clears an abandoned lock. Wrong and stale IDs leave the current lock intact. Confirm the holder has stopped first. |
@@ -66,14 +66,22 @@ For a one-time S3 copy, see [Import state from S3](import-s3.md).
 | `workspace list`, `workspace show`, `workspace select default` | Pass | One workspace per state branch. |
 | `workspace new`, named `workspace select`, `workspace delete` | Restricted | Named workspaces and workspace deletion are unavailable. Use a separate state branch for another root. |
 
-**Before editing state**, record the branch tip and retain the keys for that
-revision. In the backup drill, `state mv`, `state rm` and
-`state replace-provider` preserved Git history but left no timestamped
-local backup. The file `.terraform/terraform.tfstate` holds configuration
-metadata. See [backup behavior](https://github.com/tonypottera24/terraform-provider-git/issues/18)
-and [historical recovery](https://github.com/tonypottera24/terraform-provider-git/issues/9).
-An ordinary `state push` cannot pin a reviewed Git commit. Avoid `-force`
-for routine recovery.
+### Backups and recovery
+
+**Record the full unlocked branch tip before editing state** and retain
+the keys for that revision. After `state mv`, `state rm` and
+`state replace-provider`, the snapshot at that commit matched the
+pre-edit `state pull`. Only the local backend wrote a timestamped backup.
+On Git, `.terraform/terraform.tfstate` holds configuration metadata.
+
+In [separate tests](https://github.com/tonypottera24/terraform-provider-git/issues/18),
+`state rm` and `state replace-provider` accepted `-backup=manual.backup`
+and modified state without writing that file. `state mv` with the same
+option failed before changing state.
+
+For a mistaken removal, [recover the binding](recover-binding.md) with
+the original import ID. Neither `import` nor `state push` can require a
+specific Git tip. Keep writers paused and avoid `state push -force`.
 
 ### First push to a new branch
 

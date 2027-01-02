@@ -14,6 +14,8 @@ The Terraform 1.17.3 stable CLI cannot parse the block.
 Check [Terraform CLI support](guides/cli-support.md) before editing or
 migrating state. The guide covers encrypted and plaintext branches, lock
 behavior and local backup limitations.
+If you accidentally ran `state rm`, see
+[Recover a removed resource binding](guides/recover-binding.md).
 
 ## Moving from S3
 

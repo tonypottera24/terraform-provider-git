@@ -162,7 +162,7 @@ func checkNativeCLI(t *testing.T, config []byte, public string, newClient func()
 			}
 			t.Logf("initial push preserved lineage=%t, serial %d -> %d", pushed.Lineage == source.Lineage, source.Serial, pushed.Serial)
 		})
-		checkEdits(t, a, b, remote)
+		checkEdits(t, a, b, remote, newClient())
 	})
 	t.Run("bad snapshot", func(t *testing.T) {
 		// Inject invalid Terraform data through the store so encryption and
@@ -264,7 +264,36 @@ func decodeSnapshot(t *testing.T, raw string) cliSnapshot {
 	return s
 }
 
-func checkEdits(t *testing.T, a, b cliRoot, remote string) {
+// A state edit can add several commits. Read the exact pre-edit snapshot
+// through Git after the edit, including when the CLI left no local backup.
+func (root cliRoot) edit(t *testing.T, remote string, reader *client, command string) cliSnapshot {
+	t.Helper()
+	tip := runCommand(t, remote, "git", "rev-parse", reader.ref)
+	before := root.run(t, "state pull")
+	root.run(t, command)
+	runCommand(t, remote, "git", "merge-base", "--is-ancestor", tip, reader.ref)
+	path := stateFile
+	if reader.plaintext {
+		path = plainStateFile
+	}
+	// Don't trim binary ciphertext or combine it with stderr.
+	data, err := git(t.Context(), remote, nil, "cat-file", "blob", tip+":"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reader.plaintext {
+		data, err = decrypt(data, reader.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.TrimSpace(string(data)) != before {
+		t.Fatal("historical snapshot differs from the pre-edit pull")
+	}
+	return decodeSnapshot(t, string(data))
+}
+
+func checkEdits(t *testing.T, a, b cliRoot, remote string, owner *branchStore) {
 	before := b.run(t, "state pull")
 	original := decodeSnapshot(t, before)
 	if len(original.Resources) != 2 || original.Lineage == "" {
@@ -297,7 +326,7 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string) {
 	if !strings.Contains(a.run(t, "show stale.tfplan"), "No changes") {
 		t.Fatal("unexpected initial plan")
 	}
-	a.run(t, "state mv terraform_data.example terraform_data.moved")
+	a.edit(t, remote, owner.client, "state mv terraform_data.example terraform_data.moved")
 	moved := checkWrite("moved")
 	if moved.Instances[0].Attributes.ID != initialID {
 		t.Fatal("move did not preserve the binding")
@@ -308,9 +337,8 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string) {
 		t.Fatal("stale plan mutated state")
 	}
 	oldTip := runCommand(t, remote, "git", "rev-parse", "state/demo")
-	a.run(t, "state rm terraform_data.moved")
+	a.edit(t, remote, owner.client, "state rm terraform_data.moved")
 	checkWrite("")
-	runCommand(t, remote, "git", "merge-base", "--is-ancestor", oldTip, "state/demo")
 	removed := b.run(t, "state pull")
 	a.invoke(t, "state push -", before, "over newer state")
 	// Give the candidate a higher serial so the lineage check is independent.
@@ -339,11 +367,14 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string) {
 	}
 	// Compare the recipients and unlocked state to the tip before removal.
 	runCommand(t, remote, "git", "diff", "--exit-code", oldTip, "state/demo", "--", recipientsFile, lockFile)
-	a.run(t, "state rm terraform_data.example")
+	history := a.edit(t, remote, owner.client, "state rm terraform_data.example")
 	checkWrite("")
-	a.run(t, "import terraform_data.example cli-import")
-	if checkWrite("example").Instances[0].Attributes.ID != "cli-import" {
-		t.Fatal("imported ID missing")
+	if history.Lineage != previous.Lineage || history.Serial >= previous.Serial {
+		t.Fatal("expected an earlier snapshot of this lineage")
+	}
+	recoverBinding(t, a, b, remote, owner, history.resource(t, "example").Instances[0].Attributes.ID)
+	if checkWrite("example").Instances[0].Attributes.ID != initialID {
+		t.Fatal("recovery lost the original binding")
 	}
 	a.run(t, "taint terraform_data.example")
 	if checkWrite("example").Instances[0].Status != "tainted" {
@@ -356,11 +387,11 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string) {
 	// Only rewrite the address. Never install or execute the placeholder.
 	const old = "terraform.io/builtin/terraform"
 	const temporary = "example.com/testing/provider"
-	a.run(t, "state replace-provider -auto-approve "+old+" "+temporary)
+	a.edit(t, remote, owner.client, "state replace-provider -auto-approve "+old+" "+temporary)
 	if !strings.Contains(checkWrite("example").Provider, temporary) {
 		t.Fatal("provider address unchanged")
 	}
-	a.run(t, "state replace-provider -auto-approve "+temporary+" "+old)
+	a.edit(t, remote, owner.client, "state replace-provider -auto-approve "+temporary+" "+old)
 	if checkWrite("example").Provider != initial.Provider {
 		t.Fatal("failed to restore original provider address")
 	}
@@ -378,6 +409,59 @@ func checkEdits(t *testing.T, a, b cliRoot, remote string) {
 	if err != nil || len(decodeSnapshot(t, string(recovery)).Resources) != 2 {
 		t.Fatal("missing local recovery snapshot after unlocked apply")
 	}
+}
+
+func recoverBinding(t *testing.T, a, b cliRoot, remote string, owner *branchStore, id string) {
+	t.Helper()
+	const address = "terraform_data.example"
+	command := "import " + address + " " + id
+	tip := func() string { return runCommand(t, remote, "git", "rev-parse", owner.client.ref) }
+	lock := acquire(t, owner)
+	held := tip()
+	a.reject(t, command, lock)
+	if tip() != held {
+		t.Fatal("import changed another writer's lock")
+	}
+	release(t, owner, lock, false)
+
+	reviewed := tip()
+	a.run(t, command)
+	imported := b.run(t, "state pull")
+	if decodeSnapshot(t, imported).resource(t, "example").Instances[0].Attributes.ID != id {
+		t.Fatal("import did not restore the historical ID")
+	}
+	// A second checkout cannot replace the binding after another writer wins.
+	b.reject(t, "import "+address+" different-id", "already managed")
+	if a.run(t, "state pull") != imported {
+		t.Fatal("conflicting import changed the snapshot")
+	}
+
+	// Import restores the ID. Only this synthetic resource needs its input
+	// reconciled. Inspect the saved plan before applying it to the fixture.
+	a.run(t, "plan -out=reconcile.tfplan")
+	var plan struct {
+		Resources []struct {
+			Address string
+			Change  struct{ Actions []string }
+		} `json:"resource_changes"`
+	}
+	if err := json.Unmarshal([]byte(a.run(t, "show -json reconcile.tfplan")), &plan); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{address: "update", "terraform_data.keep": "no-op"}
+	for _, r := range plan.Resources {
+		if action, ok := want[r.Address]; !ok || len(r.Change.Actions) != 1 || r.Change.Actions[0] != action {
+			t.Fatalf("unexpected recovery actions for %s: %v", r.Address, r.Change.Actions)
+		}
+		delete(want, r.Address)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing recovery actions: %v", want)
+	}
+	a.run(t, "apply reconcile.tfplan")
+	a.run(t, "plan -detailed-exitcode")
+	runCommand(t, remote, "git", "merge-base", "--is-ancestor", reviewed, tip())
+	runCommand(t, remote, "git", "diff", "--exit-code", reviewed, tip(), "--", recipientsFile, lockFile)
 }
 
 func checkMigration(t *testing.T, a cliRoot, config []byte, public, remote, before string) {
