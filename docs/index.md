@@ -11,9 +11,10 @@ requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terrafo
 and the [pluggable storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
 The Terraform 1.17.3 stable CLI cannot parse the block.
 
-Check [Terraform CLI support](guides/cli-support.md) before editing or
-migrating state. The guide covers encrypted and plaintext branches, lock
-behavior and local backup limitations.
+Check [Git provider capabilities](guides/provider-support.md) before
+choosing a branch. See [Terraform CLI support](guides/cli-support.md) before
+editing or migrating state. The guide covers encrypted and plaintext
+branches, lock behavior and local backup limitations.
 If you accidentally ran `state rm`, see
 [Recover a removed resource binding](guides/recover-binding.md).
 
@@ -123,8 +124,9 @@ terraform state list
 
 ## State store settings
 
-* `branch` (required, string) is a short branch name. Use one dedicated
-  branch per root module. Only the `default` workspace is supported.
+* `branch` (required, string) is a short branch name such as `state/demo`.
+  Omit `refs/heads/`. Including it selects a different branch. Use one
+  dedicated branch per root module. Only the `default` workspace is supported.
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Its fetch and push URLs must be identical and use SSH.
 * `encrypt` (optional, boolean) defaults to `true`. The provider encrypts
