@@ -113,6 +113,27 @@ encryption mode and recipients throughout the upgrade.
 | `plan -lock=false`, `apply -lock=false` | Unsafe for writes | An unlocked plan can read. An unlocked apply created test resources, failed to persist and left a local `errored.tfstate`. Secure that file and reconcile actual resources before retrying. |
 | `force-unlock` | Pass | A matching ID clears an abandoned lock. Wrong and stale IDs leave the current lock intact. Confirm the holder has stopped first. |
 
+### If SSH disconnects during apply
+
+Check the remote history before retrying. A lost response can mean that
+Git has already saved the new state. If Terraform reports a save failure,
+pause other writers and secure any local `errored.tfstate`. **This file
+contains plaintext even when the Git branch uses encryption.** Compare
+the remote snapshot, the recovery file and the actual resources before
+deciding how to reconcile them.
+
+The [OpenSSH tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/openssh_linux_test.go)
+interrupted the state push during a locked, in-place update with the
+alpha.7 package and a source build. Both storage modes behaved the same.
+
+| Simulated failure | Result |
+| --- | --- |
+| SSH disconnected and Git rejected the pending update | The apply failed. Git retained the previous snapshot. Terraform saved the new value and higher serial in `errored.tfstate`. |
+| SSH disconnected after Git updated the branch but before the client received confirmation | The provider confirmed the proposed commit by reading the remote tip. The apply succeeded with one state update. A second checkout read the new value and produced a clean plan. |
+
+Both tests allowed subsequent connections and the lock was released.
+If the remote remains unavailable, the outcome can still be unknown.
+
 ## State inspection and edits
 
 | Command | Result | Scope |

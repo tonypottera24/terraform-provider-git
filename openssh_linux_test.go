@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -77,18 +78,28 @@ done
 				b.reject(t, "state pull", "check the SSH remote")
 			})
 			t.Run("disconnect before commit", func(t *testing.T) {
-				interruptLockPush(t, remote, b, "prepared", "was not confirmed")
+				interruptPush(t, remote, "prepared", lockFile, func() {
+					b.reject(t, "plan -input=false -detailed-exitcode -no-color", "was not confirmed")
+				})
 			})
 			if runCommand(t, remote, "git", "for-each-ref") != before || b.run(t, "state pull") != state {
 				t.Fatal("failed SSH operations changed the branch or snapshot")
 			}
 			t.Run("lost acknowledgement", func(t *testing.T) {
-				interruptLockPush(t, remote, b, "committed", "")
+				interruptPush(t, remote, "committed", lockFile, func() {
+					b.run(t, "plan -input=false -detailed-exitcode -no-color")
+				})
 			})
 			if runCommand(t, remote, "git", "rev-parse", "state/demo^{tree}") != tree || b.run(t, "state pull") != state {
 				t.Fatal("recovery did not restore the unlocked state")
 			}
 			b.run(t, "plan -input=false -detailed-exitcode")
+
+			for _, phase := range []string{"prepared", "committed"} {
+				t.Run("apply "+phase, func(t *testing.T) {
+					checkInterruptedApply(t, remote, hcl, public, b, phase)
+				})
+			}
 		})
 	}
 }
@@ -107,27 +118,97 @@ func checkDeniedLock(t *testing.T, remote string, root cliRoot, state string) {
 	}
 }
 
-// Git calls this hook while the push is still waiting for its result. A
-// rejected transaction must fail the plan. A committed lock must be confirmed
-// by reading back its exact tip, so the plan can proceed and release it.
-func interruptLockPush(t *testing.T, remote string, root cliRoot, phase, wantError string) {
+// Target a change to one path, so a state write can be interrupted without
+// disturbing the preceding lock or subsequent unlock. Return the proposed tip.
+func interruptPush(t *testing.T, remote, phase, path string, run func()) string {
 	t.Helper()
 	writeFile(t, filepath.Join(remote, "hooks/reference-transaction"), fmt.Sprintf(`#!/bin/sh
 set -eu
 [ "$1" = %s ] || exit 0
 read -r old new ref
 [ "$ref" = refs/heads/state/demo ] || exit 0
+changed=$(git diff-tree -r --name-only "$old" "$new" -- %s)
+[ -n "$changed" ] || exit 0
+# Both the lock acquisition and the locked state write must carry the lock.
+git cat-file -e "$new:%s"
 set -- $SSH_CLIENT
-# Move the hook out of the way so the next transaction can proceed normally.
-mv hooks/reference-transaction "drop-$2"
+# Disconnect this session once, then allow readback and cleanup.
+rm hooks/reference-transaction
+echo "$new" > disconnecting
+mv disconnecting "drop-$2"
 timeout 5 sh -c 'while test -f "$1"; do sleep 0.01; done' sh "drop-$2"
 # Abort a prepared transaction. Git ignores the result after commit.
 exit 1
-`, phase), 0700)
-	root.invoke(t, "plan -input=false -detailed-exitcode -no-color", "", wantError)
-	if err := os.Remove(filepath.Join(remote, "dropped")); err != nil {
-		t.Fatalf("no SSH disconnect at %s: %v", phase, err)
+`, phase, path, lockFile), 0700)
+	run()
+	marker := filepath.Join(remote, "dropped")
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("no SSH disconnect for %s at %s: %v", path, phase, err)
 	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func checkInterruptedApply(t *testing.T, remote string, hcl []byte, public string, peer cliRoot, phase string) {
+	t.Helper()
+	const branch = "state/demo"
+	path := plainStateFile
+	if public != "" {
+		path = stateFile
+	}
+	before := peer.run(t, "state pull")
+	original := decodeSnapshot(t, before)
+	id := original.resource(t, "example").Instances[0].Attributes.ID
+	start := runCommand(t, remote, "git", "rev-parse", branch)
+	value := "apply " + phase
+	changed := strings.Replace(string(hcl), "hello from Git", value, 1)
+	writer := cliRoot(checkout(t, []byte(changed), public))
+	proposed := interruptPush(t, remote, phase, path, func() {
+		const apply = "apply -input=false -auto-approve -no-color"
+		if phase == "prepared" {
+			writer.reject(t, apply, "was not confirmed")
+		} else {
+			writer.run(t, apply)
+		}
+	})
+
+	runCommand(t, remote, "git", "merge-base", "--is-ancestor", start, branch)
+	writes := runCommand(t, remote, "git", "rev-list", start+".."+branch, "--", path)
+	if runCommand(t, remote, "git", "ls-tree", "--name-only", branch, "--", lockFile) != "" {
+		t.Fatal("interrupted apply left a lock")
+	}
+	current := peer.run(t, "state pull")
+	location := "Git"
+	if phase == "prepared" {
+		if writes != "" || current != before {
+			t.Fatal("rejected state push changed the remote snapshot")
+		}
+		recovery, err := os.ReadFile(filepath.Join(string(writer), "errored.tfstate"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The peer still has the original configuration and snapshot.
+		current, location = string(recovery), "errored.tfstate"
+	} else {
+		if proposed == "" || writes != proposed {
+			t.Fatal("expected only the proposed state update in Git history")
+		}
+		writeFile(t, filepath.Join(string(peer), "main.tf"), changed, 0600)
+	}
+	updated := decodeSnapshot(t, current)
+	attrs := updated.resource(t, "example").Instances[0].Attributes
+	if updated.Lineage != original.Lineage || attrs.ID != id || updated.Serial <= original.Serial {
+		t.Fatalf("expected unchanged lineage and resource ID with a higher serial in %s", location)
+	}
+	var input struct{ Value string }
+	if err := json.Unmarshal(attrs.Input, &input); err != nil || input.Value != value {
+		t.Fatalf("missing updated terraform_data input in %s", location)
+	}
+	peer.run(t, "plan -input=false -detailed-exitcode -no-color")
+	t.Logf("%d Git state updates, serial %d -> %d in %s", len(strings.Fields(writes)), original.Serial, updated.Serial, location)
 }
 
 // Use the same SSH URL as the other fixtures, but run the real OpenSSH client
