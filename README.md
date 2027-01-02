@@ -179,6 +179,8 @@ A plan that acquires a lock adds commits even if no resources change.
 Record the full branch tip before editing state. With this CLI, `state mv`,
 `state rm` and `state replace-provider` retained Git history but produced no
 timestamped local backup in our tests. Keep the keys for older snapshots.
+If you accidentally removed a binding, [recover its ID from the earlier
+commit and import the existing object](docs/guides/recover-binding.md).
 
 Leave Terraform locking enabled. A lock conflict can fail immediately
 even with `-lock-timeout` on the pinned Terraform alpha. An apply with
