@@ -83,8 +83,10 @@ func exampleConfig(t *testing.T, pin string) []byte {
 // Exercise the actual experimental protocol, including fresh provider instances
 // and force-unlock from a different checkout. Only the SSH transport is local.
 func TestTerraform(t *testing.T) {
-	config, toolPath := terraformFixture(t)
+	mirror, gitDir := terraformMirror(t)
+	config, toolPath := installProvider(t, gitDir)
 	t.Run("local backups", checkLocalBackups)
+	t.Run("query", func(t *testing.T) { checkQueries(t, mirror, config) })
 	remote := repository(t)
 	key, teammate := identity(t), identity(t)
 	t.Setenv(keyEnv, key.String())
