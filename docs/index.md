@@ -19,6 +19,8 @@ its SSH connection, [check which snapshot Git saved](guides/cli-support.md#if-ss
 before you retry.
 If you accidentally ran `state rm`, see
 [Recover a removed resource binding](guides/recover-binding.md).
+If you need to replace the entire state on an existing branch, review
+the [emergency snapshot restore procedure](guides/restore-snapshot.md).
 
 ## Moving from S3
 

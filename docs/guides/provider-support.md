@@ -106,8 +106,9 @@ can change lineage and reset the serial. Retest with a released CLI and
 compatible provider before relying on these paths.
 
 Plan recovery before editing state.
-[`state push`](https://github.com/tonypottera24/terraform-provider-git/issues/9)
-cannot require a specific Git commit when restoring a snapshot.
+You can [restore an earlier snapshot](restore-snapshot.md) with Terraform.
+Native `state push` [cannot require a specific Git commit](https://github.com/tonypottera24/terraform-provider-git/issues/9)
+when it acquires the lock.
 State edits can succeed without a [local backup](https://github.com/tonypottera24/terraform-provider-git/issues/18).
 Record the unlocked commit before editing and retain the keys for that revision.
 
