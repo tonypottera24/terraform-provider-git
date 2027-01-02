@@ -43,14 +43,21 @@ func branchRef(ctx context.Context, name string) (string, error) {
 	return ref, nil
 }
 
+func validateRemoteName(remote string) error {
+	if remote == "" || strings.HasPrefix(remote, "-") {
+		return errors.New("specify a non-empty Git remote name that does not start with a dash")
+	}
+	return nil
+}
+
 func resolve(ctx context.Context, remote, name string) (branch, error) {
 	ref, err := branchRef(ctx, name)
 	if err != nil {
 		return branch{}, err
 	}
 	b := branch{ref: ref}
-	if remote == "" || strings.HasPrefix(remote, "-") {
-		return b, errors.New("specify a configured Git remote name")
+	if err := validateRemoteName(remote); err != nil {
+		return b, err
 	}
 	for _, args := range [][]string{{"remote", "get-url", "--all", remote}, {"remote", "get-url", "--push", "--all", remote}} {
 		out, err := git(ctx, "", nil, args...)

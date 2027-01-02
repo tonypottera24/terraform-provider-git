@@ -13,6 +13,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	ss "github.com/hashicorp/terraform-plugin-framework/statestore"
 	"github.com/hashicorp/terraform-plugin-framework/statestore/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -24,6 +25,7 @@ type branchStore struct {
 }
 
 var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
+var _ ss.StateStoreWithValidateConfig = (*branchStore)(nil)
 
 // The framework instantiates a store for each RPC. Share lock ownership only
 // within this provider instance, never through a global or a local lock file.
@@ -45,8 +47,30 @@ func (*branchStore) Schema(_ context.Context, _ ss.SchemaRequest, r *ss.SchemaRe
 		"encrypt":          schema.BoolAttribute{Optional: true, Description: "Encrypt snapshots with age (default true). Set false to commit plaintext state and sensitive values to Git history."},
 		"require_existing": schema.BoolAttribute{Optional: true, Description: "Require the remote branch to exist. Defaults to false."},
 		"branch":           schema.StringAttribute{Required: true, Description: "Short name of the dedicated state branch, e.g. state/network. Names starting with refs/ are rejected."},
-		"remote":           schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin."},
+		"remote":           schema.StringAttribute{Optional: true, Description: "SSH remote configured in this checkout. Defaults to origin. An explicit name must be non-empty and cannot start with a dash."},
 	}}
+}
+
+// Validation can run without a checkout or keys. Leave remote resolution
+// and identity checks to Initialize, which can also run without validation.
+func (*branchStore) ValidateConfig(ctx context.Context, req ss.ValidateConfigRequest, r *ss.ValidateConfigResponse) {
+	branchPath, remotePath := path.Root("branch"), path.Root("remote")
+	var name, remote types.String
+	r.Diagnostics.Append(req.Config.GetAttribute(ctx, branchPath, &name)...)
+	r.Diagnostics.Append(req.Config.GetAttribute(ctx, remotePath, &remote)...)
+	if r.Diagnostics.HasError() {
+		return
+	}
+	if !name.IsNull() && !name.IsUnknown() {
+		if _, err := branchRef(ctx, name.ValueString()); err != nil {
+			r.Diagnostics.AddAttributeError(branchPath, "Invalid Git state branch", err.Error())
+		}
+	}
+	if !remote.IsNull() && !remote.IsUnknown() {
+		if err := validateRemoteName(remote.ValueString()); err != nil {
+			r.Diagnostics.AddAttributeError(remotePath, "Invalid Git remote name", err.Error())
+		}
+	}
 }
 
 func (*branchStore) Initialize(ctx context.Context, req ss.InitializeRequest, r *ss.InitializeResponse) {

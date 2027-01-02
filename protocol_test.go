@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -49,9 +50,10 @@ func TestBranchRefFunction(t *testing.T) {
 func TestBranchStoreProtocol(t *testing.T) {
 	ctx := t.Context()
 	remote := repository(t)
-	t.Chdir(t.TempDir())
-	runCommand(t, ".", "git", "init", "-q")
-	runCommand(t, ".", "git", "remote", "add", "origin", testURL)
+	wd := t.TempDir()
+	t.Chdir(wd)
+	// Prevent Git from discovering a parent checkout when TMPDIR is inside one.
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(wd))
 	s, ok := providerserver.NewProtocol6(gitProvider{})().(rpc.ProviderServerWithStateStores)
 	if !ok {
 		t.Fatal("provider does not implement state store RPCs")
@@ -60,6 +62,50 @@ func TestBranchStoreProtocol(t *testing.T) {
 	if err != nil || len(schema.Diagnostics) != 0 || schema.StateStoreSchemas["git_branch"] == nil || schema.Functions["branch_ref"] == nil {
 		t.Fatalf("offline provider schema missing git_branch or branch_ref: %v", err)
 	}
+	t.Run("validation without a checkout", func(t *testing.T) {
+		typ := schema.StateStoreSchemas["git_branch"].ValueType()
+		validate := func(branch, remote any, want ...string) {
+			t.Helper()
+			config, err := rpc.NewDynamicValue(typ, tftypes.NewValue(typ, map[string]tftypes.Value{
+				"branch":           tftypes.NewValue(tftypes.String, branch),
+				"remote":           tftypes.NewValue(tftypes.String, remote),
+				"encrypt":          tftypes.NewValue(tftypes.Bool, true),
+				"require_existing": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.ValidateStateStoreConfig(ctx, &rpc.ValidateStateStoreConfigRequest{
+				TypeName: "git_branch", Config: &config,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Diagnostics) != len(want) {
+				t.Fatalf("expected errors on %v, got %v", want, r.Diagnostics)
+			}
+			for _, name := range want {
+				path := tftypes.NewAttributePath().WithAttributeName(name)
+				if !slices.ContainsFunc(r.Diagnostics, func(d *rpc.Diagnostic) bool {
+					return d.Severity == rpc.DiagnosticSeverityError && path.Equal(d.Attribute)
+				}) {
+					t.Fatalf("missing error on %s", name)
+				}
+			}
+		}
+		validate("state/demo", nil)
+		validate("state/demo", "not-configured-here")
+		validate(tftypes.UnknownValue, tftypes.UnknownValue)
+		validate(nil, nil, "branch")
+		validate("state/../main", nil, "branch")
+		validate("refs/heads/state/demo", tftypes.UnknownValue, "branch")
+		validate("state/demo", "", "remote")
+		validate(tftypes.UnknownValue, "-bad", "remote")
+		validate("", "", "branch", "remote")
+	})
+
+	runCommand(t, ".", "git", "init", "-q")
+	runCommand(t, ".", "git", "remote", "add", "origin", testURL)
 	configure := func(config, wantError string) {
 		t.Helper()
 		r, err := s.ConfigureStateStore(ctx, &rpc.ConfigureStateStoreRequest{
@@ -80,6 +126,7 @@ func TestBranchStoreProtocol(t *testing.T) {
 	}
 
 	const config = `{"branch":"state/protocol","remote":null}`
+	configure(`{"branch":"state/../main","remote":null}`, "Invalid Git state configuration")
 	configure(`{"branch":"state/protocol","remote":"missing"}`, "Invalid Git state configuration")
 	configure(`{"branch":"state/protocol","remote":""}`, "Invalid Git state configuration")
 	const keyError = "Invalid Git state encryption settings"

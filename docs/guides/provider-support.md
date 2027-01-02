@@ -29,9 +29,24 @@ For a lookup error on `origin`, inspect the full names returned by
 [multiple matches](https://git-scm.com/docs/git-ls-remote) for this pattern.
 Do not select a commit by row order.
 
-On the tested CLI, `terraform validate` skipped the state store validation
-RPC. Calling that RPC directly also missed the invalid name. Initialization
-still rejected it before state access.
+## Validate state store settings
+
+On Terraform `1.17.0-alpha20260827`, [`terraform validate` skips state
+store validation](https://github.com/tonypottera24/terraform-provider-git/issues/35).
+It passed after the branch changed to `state/../main` or the remote changed
+to an empty string. Check the settings during initialization before planning.
+
+In alpha.6, the provider catches these errors during initialization. The
+development build also checks known values when Terraform calls
+`ValidateStateStoreConfig`. It uses local `git check-ref-format` for branch
+syntax and rejects an empty or dash-prefixed remote name. This check needs
+no checkout, network access or keys. The provider defers checks for any
+attribute whose value is still unknown. Omitting `remote` selects `origin`.
+
+Initialization still checks the names, resolves the configured SSH remote
+and loads keys for encrypted state. In the test checkout,
+`terraform init -reconfigure` called both stages even when validation failed.
+This can [report the same input error twice](https://github.com/tonypottera24/terraform-provider-git/issues/36).
 
 ## Check branch names before upgrading
 
