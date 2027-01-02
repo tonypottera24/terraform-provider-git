@@ -129,13 +129,17 @@ terraform state list
   supported. Names starting with `refs/` can select a different branch in
   alpha.6. The development build [rejects these names](guides/provider-support.md#check-branch-names-before-upgrading).
 * `remote` (optional, string) names a configured Git remote and defaults to
-  `origin`. Its fetch and push URLs must be identical and use SSH.
+  `origin`. Omit it to use the default. An explicit name cannot be empty
+  or start with a dash. Its fetch and push URLs must be identical and use SSH.
 * `encrypt` (optional, boolean) defaults to `true`. The provider encrypts
   state with age before handing it to Git. Setting `false` stores plaintext
   and skips all age key setup. The option is available from 0.1.0-alpha.5.
 * `require_existing` (optional, boolean) defaults to `false`. Set it to
   `true` for an existing branch to stop state operations if the branch
   is missing. By default a missing branch starts with empty state.
+
+Check both names during initialization. On the tested Terraform alpha,
+[`terraform validate` can pass with invalid state store settings](guides/provider-support.md#validate-state-store-settings).
 
 Choose the mode before the first lock or import. A mode mismatch stops
 the operation. There is no in-place conversion.

@@ -149,7 +149,7 @@ and investigate before proceeding. For a reviewed S3 snapshot, use the
 | --- | --- | --- |
 | `output`, `show` | Pass | `output` returned default, raw and JSON values. `show` displayed current state and saved plans in text and JSON. |
 | `console`, `providers`, `providers schema -json`, `graph` | Pass | Reads work with the configured store. These commands failed when the state remote was unavailable. |
-| `validate`, `test` | Independent in this fixture | Configuration validation and a plan-only test succeeded with the state remote unavailable. |
+| `validate`, `test` | Independent in this fixture | Configuration validation and a plan-only test succeeded with the state remote unavailable. [`validate` also accepted invalid state store settings](provider-support.md#validate-state-store-settings). |
 | `query` | Pass | A manual query returned the expected resource without changing Git refs. CI checks the errors for an unavailable remote and for a configuration with no resources to query. |
 
 For the successful query we used Terraform's
