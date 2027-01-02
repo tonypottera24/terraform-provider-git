@@ -66,9 +66,10 @@ case "$2" in
   *) exit 1 ;;
 esac
 `, 0700)
-	t.Setenv("GIT_SSH_COMMAND", "\""+script+"\"")
+	// Git for Windows invokes its bundled shell with slash-separated paths.
+	t.Setenv("GIT_SSH_COMMAND", `sh "`+filepath.ToSlash(script)+`"`)
 	t.Setenv("GIT_SSH_VARIANT", "simple")
-	t.Setenv("TEST_REMOTE", dir)
+	t.Setenv("TEST_REMOTE", filepath.ToSlash(dir))
 	return dir
 }
 
