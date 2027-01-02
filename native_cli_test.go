@@ -124,6 +124,44 @@ func checkNativeCLI(t *testing.T, config []byte, public string, newClient func()
 		// Keep a second binding across moves, removals, imports and pushes.
 		writeFile(t, filepath.Join(string(a), "keep.tf"), `resource "terraform_data" "keep" { input = "unchanged" }`, 0600)
 		a.run(t, "apply -auto-approve")
+		t.Run("initial push", func(t *testing.T) {
+			before := b.run(t, "state pull")
+			source := decodeSnapshot(t, before)
+			if source.Serial <= 1 || source.Lineage == "" {
+				t.Fatal("need a versioned source to detect a reset on first push")
+			}
+			other := bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(`branch = "state/copy"`), 1)
+			writer := cliRoot(checkout(t, other, public))
+			writer.invoke(t, "state push -", before, "")
+			reader := cliRoot(checkout(t, other, public))
+			saved := reader.run(t, "state pull")
+			pushed := decodeSnapshot(t, saved)
+			if pushed.Lineage == "" || pushed.Serial == 0 || len(pushed.Resources) != len(source.Resources) {
+				t.Fatal("initial push left an incomplete snapshot")
+			}
+			if b.run(t, "state pull") != before {
+				t.Fatal("initial push changed the source")
+			}
+			for _, name := range []string{"example", "keep"} {
+				if pushed.resource(t, name).Instances[0].Attributes.ID != source.resource(t, name).Instances[0].Attributes.ID {
+					t.Fatalf("initial push changed the binding for %s", name)
+				}
+			}
+			if reader.run(t, "output -raw state_ref") != b.run(t, "output -raw state_ref") {
+				t.Fatal("initial push changed the output")
+			}
+			// The pinned CLI resets both fields on the first push (#20).
+			// Check that the original snapshot cannot overwrite the new lineage.
+			if pushed.Lineage != source.Lineage {
+				writer.invoke(t, "state push -", before, "over unrelated state")
+				if reader.run(t, "state pull") != saved {
+					t.Fatal("rejected repeat push changed the destination")
+				}
+			} else if pushed.Serial != source.Serial {
+				t.Fatal("initial push retained the lineage but changed the serial")
+			}
+			t.Logf("initial push preserved lineage=%t, serial %d -> %d", pushed.Lineage == source.Lineage, source.Serial, pushed.Serial)
+		})
 		checkEdits(t, a, b, remote)
 	})
 	t.Run("bad snapshot", func(t *testing.T) {

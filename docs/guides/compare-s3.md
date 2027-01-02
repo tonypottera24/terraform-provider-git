@@ -66,8 +66,9 @@ separately and does not read the S3 backend block.
 ## Plan a cutover
 
 The pinned Terraform CLI attempts to write without a destination lock during
-`state migrate` into Git. The provider rejects that write. See
-[CLI support and migration limits](cli-support.md#initialization-and-migration).
+`state migrate` into Git. The provider rejects that write. A
+[first `state push` to a new branch](cli-support.md#first-push-to-a-new-branch)
+can succeed while changing the lineage and resetting the serial.
 
 The [read-only S3 importer](import-s3.md) copies the current, reviewed
 version of one default-workspace snapshot. It checks the native S3 lock
