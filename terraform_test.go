@@ -26,40 +26,45 @@ func terraformFixture(t *testing.T) ([]byte, string) {
 	base := filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
 	platform := runtime.GOOS + "_" + runtime.GOARCH
 	release := os.Getenv("TF_ACC_RELEASE")
+	pin := release
 	dest := base
 	if release == "" {
-		dest = filepath.Join(base, version, platform)
+		pin = version
+		dest = filepath.Join(base, pin, platform)
+	}
+	executable := "terraform-provider-git_v" + pin
+	if runtime.GOOS == "windows" {
+		executable += ".exe"
 	}
 	if err := os.MkdirAll(dest, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if release == "" {
-		runCommand(t, ".", "go", "build", "-o", filepath.Join(dest, "terraform-provider-git_v"+version), ".")
+		runCommand(t, ".", "go", "build", "-o", filepath.Join(dest, executable), ".")
 	} else {
 		// Install the exact packed release through Terraform's filesystem mirror.
 		name := "terraform-provider-git_" + release + "_" + platform + ".zip"
-		archive, err := filepath.Abs(filepath.Join("dist", name))
+		// Copy the ZIP so the mirror needs no Windows symlink privileges.
+		archive, err := os.ReadFile(filepath.Join("dist", name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(archive, filepath.Join(dest, name)); err != nil {
+		if err := os.WriteFile(filepath.Join(dest, name), archive, 0600); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("testing release archive %s", name)
 	}
 	rc := filepath.Join(dir, "terraform.rc")
-	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+mirror+"\"\n }\n}\n", 0600)
+	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+filepath.ToSlash(mirror)+"\"\n }\n}\n", 0600)
 	t.Setenv("TF_CLI_CONFIG_FILE", rc)
 	config, err := os.ReadFile("examples/basic/main.tf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := version
 	if release != "" {
-		pin = release
 		config = bytes.Replace(config, []byte(version), []byte(release), 1)
 	}
-	tool := filepath.Join(".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, "terraform-provider-git_v"+pin)
+	tool := filepath.Join(".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, executable)
 	return config, tool
 }
 

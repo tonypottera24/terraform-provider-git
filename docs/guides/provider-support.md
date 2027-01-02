@@ -123,9 +123,17 @@ disposable Git repositories, a local SSH transport and a simulated S3
 endpoint. The branch checks ran in both encryption modes with mock keyrings
 or environment identities.
 
-The [Linux keyring test](https://github.com/tonypottera24/terraform-provider-git/blob/main/keyring_linux_test.go)
+The [CI workflow](https://github.com/tonypottera24/terraform-provider-git/blob/main/.github/workflows/test.yml)
 extends the [manual keyring checks](https://github.com/tonypottera24/terraform-provider-git/issues/30).
-It verifies enrollment and encrypted state sharing between two isolated
-GNOME Keyring sessions on one Linux host. It also checks duplicate enrollment
-and an unavailable Secret Service. Desktop login, persistence across reboots,
-macOS Keychain and Windows Credential Manager remain outside this test.
+Each platform tests enrollment, reading the public recipient in a fresh
+process, rejecting duplicate enrollment and sharing encrypted state.
+
+| Platform | Accounts and failure case |
+| --- | --- |
+| Linux amd64 | Two isolated GNOME Keyring sessions use the same Git email. An unreachable Secret Service blocks access. |
+| macOS arm64 | Two Git emails use the runner's Keychain. A third email has no identity. |
+| Windows amd64 | Two Git emails use the runner's Credential Manager. A third email has no identity. |
+
+Only Linux tests separate sessions and a service outage. The tests do not
+cover desktop login, persistence after a reboot, Linux arm64, macOS Intel
+or Windows arm64.

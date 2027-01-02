@@ -243,15 +243,24 @@ CI requires at least 85% statement coverage. The total includes the in-process
 Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
-The [Test workflow](.github/workflows/test.yml) starts Moto for pull requests,
-pushes to `main`, and release builds. `TestTerraformS3Import` uses Terraform's
-S3 backend to create versioned state and a native lock in Moto. It checks
+The [Test workflow](.github/workflows/test.yml) runs three jobs in parallel
+for pull requests, pushes to `main` and release builds. The required
+`Git state provider` check passes only when all three succeed.
+
+| Runner | Native store | Test scope |
+| --- | --- | --- |
+| Linux amd64 | Secret Service | Full suite with the race detector, coverage, OpenSSH and Moto |
+| macOS arm64 | Keychain | Native key enrollment and encrypted Git state |
+| Windows amd64 | Credential Manager | Native key enrollment and encrypted Git state |
+
+On Linux, `TestTerraformS3Import` uses Terraform's S3 backend to create
+versioned state and a native lock in Moto. It checks
 that `import-s3` rejects stale versions and active locks, leaves S3 history
 unchanged, and preserves the exact snapshot in both Git storage modes.
 A fresh checkout must produce a plan with no changes. The in-process S3
 fixture still tests races and incomplete downloads.
 
-The import, keyring and OpenSSH tests use disposable Git repositories
+The Linux import, keyring and OpenSSH tests use disposable Git repositories
 and start OpenSSH on loopback with temporary keys. They need no cloud
 credentials, hosted state repository or running SSH service.
 
@@ -267,6 +276,15 @@ create their own identity and take turns reading and updating encrypted state.
 The test also checks that repeated initialization preserves the original key
 and that commands fail when the keyring is unavailable. It leaves the desktop
 login keyring untouched.
+
+On macOS and Windows, `TestDesktopKeyring` runs only on disposable
+GitHub-hosted runners. Each job uses two random Git emails under one OS
+login. It checks that an unenrolled account cannot read the identity or
+change the branch, then removes both test entries and verifies their absence.
+These jobs use local Git upload and receive processes for transport.
+
+All three platforms check `key init`, `key public` in a fresh process,
+duplicate enrollment and encrypted state updates from both checkouts.
 
 In both encryption modes, `TestTerraformOpenSSH` uses separate SSH keys for
 two writers contending for a lock. A read-only client can pull state but
@@ -297,9 +315,10 @@ git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"
 ```
 
-The workflow packages Linux, macOS and Windows for amd64 and arm64,
-verifies the archives and installs the Linux amd64 ZIP for the Terraform
-acceptance test. The signing job uses the `release` environment, which
+The workflow builds and checks all six archives once. The three test jobs
+install the Linux amd64, macOS arm64 and Windows amd64 ZIPs from that build.
+After they pass, the signing job downloads the same artifact by ID and
+verifies the checksums. It uses the `release` environment, which
 must allow only `main`. Its `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` secrets
 must match the [release public key](.github/release-key.asc). Only that
 job can publish a GitHub prerelease. Never replace a published archive.
