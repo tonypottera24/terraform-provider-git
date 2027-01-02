@@ -34,9 +34,7 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// Exercise the real Git client, upload-pack and receive-pack without
-// requiring accounts, a network listener, or the user's SSH credentials.
-func repository(t *testing.T) string {
+func testBareRepository(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -47,6 +45,14 @@ func repository(t *testing.T) string {
 	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
 	runCommand(t, dir, "git", "init", "--bare", "--quiet")
 	runCommand(t, dir, "git", "config", "receive.denyNonFastForwards", "true")
+	return dir
+}
+
+// Exercise the real Git client, upload-pack and receive-pack without
+// requiring accounts, a network listener, or the user's SSH credentials.
+func repository(t *testing.T) string {
+	t.Helper()
+	dir := testBareRepository(t)
 	script := filepath.Join(t.TempDir(), "transport")
 	writeFile(t, script, `#!/bin/sh
 set -eu

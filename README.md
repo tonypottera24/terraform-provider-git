@@ -219,7 +219,9 @@ The provider rejects workspace deletion and unexpected files in a state branch.
 
 Run `go test -race ./...` for the Go tests alone. To include Terraform CLI
 acceptance tests and reproduce the CI coverage report, put the pinned
-Terraform alpha on `PATH` and run the following commands from the module root.
+Terraform alpha on `PATH`. On Linux, install the OpenSSH client and server
+(`ssh`, `ssh-keygen`, and `/usr/sbin/sshd`) and GNU `timeout`. Run the
+following commands from the module root as a regular user.
 
 ```sh
 profile=$(mktemp)
@@ -232,8 +234,12 @@ CI requires at least 85% statement coverage. The total includes the in-process
 Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
-Tests use disposable local Git repositories, synthetic identities and a
-transport shim that runs Git's upload and receive programs locally.
+Tests use disposable Git repositories and synthetic identities. Most tests
+run Git's upload and receive programs directly. On Linux,
+`TestTerraformOpenSSH` starts OpenSSH on loopback with temporary host and
+client keys. It tests host and client authentication, state sharing, lock
+contention, and disconnects before and after Git updates the branch in both
+encryption modes. You don't need a running SSH service or a hosted repository.
 An in-process S3 fixture tests import without cloud credentials.
 
 When changing the Terraform pin, provider SDKs or release package, compare

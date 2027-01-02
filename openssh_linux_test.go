@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestTerraformOpenSSH(t *testing.T) {
+	config, _ := terraformFixture(t)
+	for _, mode := range []string{"encrypted", "plaintext"} {
+		t.Run(mode, func(t *testing.T) {
+			remote := testBareRepository(t)
+			openSSH(t, remote)
+			hcl, public := config, ""
+			if mode == "encrypted" {
+				key := identity(t)
+				t.Setenv(keyEnv, key.String())
+				public = recipients(key)
+			} else {
+				t.Setenv(keyEnv, "invalid")
+				hcl = plaintextConfig(config)
+			}
+			a := cliRoot(checkout(t, hcl, public))
+			a.run(t, "apply -auto-approve")
+			b := cliRoot(checkout(t, hcl, public))
+			state := a.run(t, "state pull")
+			decodeSnapshot(t, state).resource(t, "example")
+			if b.run(t, "state pull") != state {
+				t.Fatal("second checkout read a different snapshot")
+			}
+			checkLockedPlan(t, remote, string(a), string(b))
+
+			before := runCommand(t, remote, "git", "for-each-ref")
+			tree := runCommand(t, remote, "git", "rev-parse", "state/demo^{tree}")
+			t.Run("untrusted client", func(t *testing.T) {
+				t.Setenv("TEST_SSH_ID", "unknown")
+				b.reject(t, "state pull", "check the SSH remote")
+			})
+			t.Run("untrusted host", func(t *testing.T) {
+				t.Setenv("TEST_SSH_HOSTS", "unknown_hosts")
+				b.reject(t, "state pull", "check the SSH remote")
+			})
+			t.Run("disconnect before commit", func(t *testing.T) {
+				interruptLockPush(t, remote, b, "prepared", "was not confirmed")
+			})
+			if runCommand(t, remote, "git", "for-each-ref") != before || b.run(t, "state pull") != state {
+				t.Fatal("failed SSH operations changed the branch or snapshot")
+			}
+			t.Run("lost acknowledgement", func(t *testing.T) {
+				interruptLockPush(t, remote, b, "committed", "")
+			})
+			if runCommand(t, remote, "git", "rev-parse", "state/demo^{tree}") != tree || b.run(t, "state pull") != state {
+				t.Fatal("recovery did not restore the unlocked state")
+			}
+			b.run(t, "plan -input=false -detailed-exitcode")
+		})
+	}
+}
+
+// Git calls this hook while the push is still waiting for its result. A
+// rejected transaction must fail the plan. A committed lock must be confirmed
+// by reading back its exact tip, so the plan can proceed and release it.
+func interruptLockPush(t *testing.T, remote string, root cliRoot, phase, wantError string) {
+	t.Helper()
+	writeFile(t, filepath.Join(remote, "hooks/reference-transaction"), fmt.Sprintf(`#!/bin/sh
+set -eu
+[ "$1" = %s ] || exit 0
+read -r old new ref
+[ "$ref" = refs/heads/state/demo ] || exit 0
+set -- $SSH_CLIENT
+# Move the hook out of the way so the next transaction can proceed normally.
+mv hooks/reference-transaction "drop-$2"
+timeout 5 sh -c 'while test -f "$1"; do sleep 0.01; done' sh "drop-$2"
+# Abort a prepared transaction. Git ignores the result after commit.
+exit 1
+`, phase), 0700)
+	root.invoke(t, "plan -input=false -detailed-exitcode -no-color", "", wantError)
+	if err := os.Remove(filepath.Join(remote, "dropped")); err != nil {
+		t.Fatalf("no SSH disconnect at %s: %v", phase, err)
+	}
+}
+
+// Use the same SSH URL as the other fixtures, but run the real OpenSSH client
+// and server. Only the two Git commands for this repository are allowed.
+func openSSH(t *testing.T, remote string) {
+	t.Helper()
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"host", "client", "unknown"} {
+		runCommand(t, dir, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", key)
+	}
+	host, err := os.ReadFile(filepath.Join(dir, "host.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "known_hosts"), "fixture "+string(host), 0600)
+	writeFile(t, filepath.Join(dir, "unknown_hosts"), "", 0600)
+	writeFile(t, filepath.Join(dir, "serve"), `#!/bin/sh
+set -eu
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+cd "$TEST_REMOTE"
+case "$SSH_ORIGINAL_COMMAND" in
+  "git-upload-pack 'state.git'") exec git-upload-pack . ;;
+  "git-receive-pack 'state.git'") exec git-receive-pack . ;;
+  *) exit 1 ;;
+esac
+`, 0700)
+	conf := filepath.Join(dir, "sshd_config")
+	writeFile(t, conf, fmt.Sprintf(`HostKey "%s/host"
+AllowUsers %s
+AuthenticationMethods publickey
+AuthorizedKeysFile "%s/client.pub"
+# The parent of the private test directory can be the shared /tmp.
+StrictModes no
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+SetEnv "TEST_REMOTE=%s" "TEST_SSH_DIR=%s"
+ForceCommand /bin/sh "$TEST_SSH_DIR/serve"
+`, dir, account.Username, dir, remote, dir), 0600)
+	addr := serveOpenSSH(t, conf, remote)
+	writeFile(t, filepath.Join(dir, "config"), fmt.Sprintf(`Host fixture
+  HostName 127.0.0.1
+  Port %d
+  HostKeyAlias fixture
+  StrictHostKeyChecking yes
+  UserKnownHostsFile "${TEST_SSH_DIR}/${TEST_SSH_HOSTS}"
+  IdentityFile "${TEST_SSH_DIR}/${TEST_SSH_ID}"
+  GlobalKnownHostsFile /dev/null
+  IdentityAgent none
+  IdentitiesOnly yes
+  BatchMode yes
+  ConnectTimeout 5
+`, addr.Port), 0600)
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("TEST_SSH_DIR", dir)
+	t.Setenv("TEST_SSH_ID", "client")
+	t.Setenv("TEST_SSH_HOSTS", "known_hosts")
+	t.Setenv("GIT_SSH_COMMAND", `ssh -F "$TEST_SSH_DIR/config"`)
+}
+
+// Inetd mode keeps the ephemeral loopback port bound throughout the test and
+// lets us interrupt only the session identified by the Git hook.
+func serveOpenSSH(t *testing.T, conf, remote string) *net.TCPAddr {
+	t.Helper()
+	const sshd = "/usr/sbin/sshd"
+	runCommand(t, ".", sshd, "-t", "-f", conf)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var servers sync.WaitGroup
+	t.Cleanup(func() {
+		listener.Close()
+		servers.Wait()
+	})
+	servers.Go(func() {
+		for {
+			conn, err := listener.AcceptTCP()
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Error(err)
+				}
+				return
+			}
+			servers.Go(func() { serveSession(t, conn, sshd, conf, remote) })
+		}
+	})
+	return listener.Addr().(*net.TCPAddr)
+}
+
+func serveSession(t *testing.T, conn *net.TCPConn, sshd, conf, remote string) {
+	defer conn.Close()
+	socket, err := conn.File()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer socket.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sshd, "-i", "-e", "-f", conf)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Stdin, cmd.Stdout = socket, socket
+	if err := cmd.Start(); err != nil {
+		t.Error(err)
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		// sshd in inetd mode can exit nonzero on normal client disconnect.
+		cmd.Wait()
+		close(done)
+	}()
+	drop := filepath.Join(remote, fmt.Sprintf("drop-%d", conn.RemoteAddr().(*net.TCPAddr).Port))
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			if _, err := os.Stat(drop); err != nil {
+				continue
+			}
+			if err := conn.CloseWrite(); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(drop, filepath.Join(remote, "dropped")); err != nil {
+				t.Error(err)
+			}
+			<-done
+			return
+		}
+	}
+}
