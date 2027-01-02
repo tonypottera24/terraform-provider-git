@@ -210,8 +210,10 @@ After a crash, verify the branch, confirm the original process has stopped and
 inspect the recorded lock ID before using `terraform force-unlock LOCK_ID`.
 A forced unlock cannot cancel a running apply.
 
-If saving state fails, preserve any local recovery state securely. Check the
-remote commit and the resources actually created before attempting recovery.
+If saving state fails, protect any local `errored.tfstate` as plaintext
+even with Git encryption enabled. If [SSH disconnects during apply](docs/guides/cli-support.md#if-ssh-disconnects-during-apply),
+Git may already have saved the new snapshot. Check the remote history and
+the resources that changed before attempting recovery.
 Do not reset the branch, merge competing snapshots or blindly repeat an apply.
 The provider rejects workspace deletion and unexpected files in a state branch.
 
@@ -296,8 +298,8 @@ In both encryption modes, `TestTerraformOpenSSH` uses separate SSH keys for
 two writers contending for a lock. A read-only client can pull state but
 cannot publish a lock. A Git `pre-receive` hook rejects updates to the state
 branch while allowing a push to another branch. The suite also checks host
-and client authentication and disconnects before and after Git updates the
-branch.
+and client authentication. It interrupts lock and state pushes before and
+after Git updates the branch.
 
 When changing the Terraform pin, provider SDKs or release package, compare
 `terraform -help`, `terraform state -help`, `terraform workspace -help` and

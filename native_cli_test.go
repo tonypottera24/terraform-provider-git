@@ -258,7 +258,10 @@ type cliResource struct {
 	Name, Provider string
 	Instances      []struct {
 		Status     string
-		Attributes struct{ ID string }
+		Attributes struct {
+			ID    string
+			Input json.RawMessage
+		}
 	}
 }
 
