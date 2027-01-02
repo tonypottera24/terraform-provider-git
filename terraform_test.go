@@ -16,10 +16,11 @@ import (
 // Install the source build or an exact release ZIP in a private CLI mirror.
 func terraformFixture(t *testing.T) ([]byte, string) {
 	t.Helper()
-	return installProvider(t, terraformMirror(t))
+	_, gitDir := terraformMirror(t)
+	return installProvider(t, gitDir)
 }
 
-func terraformMirror(t *testing.T) string {
+func terraformMirror(t *testing.T) (root, gitDir string) {
 	t.Helper()
 	if os.Getenv("TF_ACC") != "1" {
 		t.Skip("set TF_ACC=1 with the pinned Terraform alpha on PATH")
@@ -31,7 +32,7 @@ func terraformMirror(t *testing.T) string {
 	rc := filepath.Join(dir, "terraform.rc")
 	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+filepath.ToSlash(mirror)+"\"\n }\n}\n", 0600)
 	t.Setenv("TF_CLI_CONFIG_FILE", rc)
-	return filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
+	return mirror, filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
 }
 
 func installProvider(t *testing.T, base string) ([]byte, string) {

@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2/hclsimple"
 	"golang.org/x/mod/semver"
 )
 
@@ -71,9 +73,11 @@ func TestProviderUpgrade(t *testing.T) {
 	t.Logf("upgrading %s to %s on linux_amd64", from, pin)
 	// The temporary mirror must supply both versions, even on a developer machine.
 	t.Setenv("TF_PLUGIN_CACHE_DIR", "")
-	mirror := terraformMirror(t)
-	next, _ := installProvider(t, mirror)
-	signedRelease(t, from).download(t, "linux_amd64", mirror)
+	mirror, gitDir := terraformMirror(t)
+	// Let Terraform authenticate the locked random package once for both modes.
+	runCommand(t, upgradeFixture, "terraform", "providers", "mirror", "-platform=linux_amd64", mirror)
+	next, _ := installProvider(t, gitDir)
+	signedRelease(t, from).download(t, "linux_amd64", gitDir)
 	oldPin := strings.TrimPrefix(from, "v")
 	old := exampleConfig(t, oldPin)
 	t.Setenv("TF_INPUT", "false")
@@ -88,28 +92,83 @@ func TestProviderUpgrade(t *testing.T) {
 	})
 }
 
+const (
+	upgradeFixture = "testdata/upgrade"
+	gitAddress     = "registry.terraform.io/tonypottera24/git"
+	randomAddress  = "registry.terraform.io/hashicorp/random"
+)
+
+type providerLock struct {
+	Address     string   `hcl:"address,label"`
+	Version     string   `hcl:"version"`
+	Constraints string   `hcl:"constraints,optional"`
+	Hashes      []string `hcl:"hashes"`
+}
+
+func readProviderLocks(t *testing.T, dir string) map[string]providerLock {
+	t.Helper()
+	var lock struct {
+		Providers []providerLock `hcl:"provider,block"`
+	}
+	if err := hclsimple.DecodeFile(filepath.Join(dir, ".terraform.lock.hcl"), nil, &lock); err != nil {
+		t.Fatal(err)
+	}
+	byAddress := make(map[string]providerLock)
+	for _, p := range lock.Providers {
+		// Compare checksums independently of the order in which Terraform writes them.
+		slices.Sort(p.Hashes)
+		byAddress[p.Address] = p
+	}
+	return byAddress
+}
+
+func (root cliRoot) checkUpgradeLocks(t *testing.T, step, gitVersion string, random providerLock) {
+	t.Helper()
+	var info struct {
+		Selections map[string]string `json:"provider_selections"`
+	}
+	if err := json.Unmarshal([]byte(root.run(t, "version -json")), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Selections[gitAddress] != gitVersion {
+		t.Fatalf("%s: dependency lock did not select git %s", step, gitVersion)
+	}
+	got := readProviderLocks(t, string(root))[randomAddress]
+	if info.Selections[randomAddress] != random.Version || got.Version != random.Version {
+		t.Fatalf("%s: expected random %s, selected %q, locked %q", step, random.Version, info.Selections[randomAddress], got.Version)
+	}
+	if !slices.Equal(got.Hashes, random.Hashes) {
+		t.Fatalf("%s: random checksums changed", step)
+	}
+	t.Logf("%s: git %s, random %s with %d checksums", step, gitVersion, got.Version, len(got.Hashes))
+}
+
 func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string) {
 	remote := repository(t)
 	tip := func() string { return runCommand(t, remote, "git", "rev-parse", "state/demo") }
-	dir := checkout(t, old, public)
-	root := cliRoot(dir)
-	checkVersion := func(want string) {
+	// Only the working checkouts use random. The migration destination lock
+	// must contain Git alone, as in the documented upgrade procedure.
+	project := func(config []byte) string {
 		t.Helper()
-		var info struct {
-			Selections map[string]string `json:"provider_selections"`
-		}
-		if err := json.Unmarshal([]byte(root.run(t, "version -json")), &info); err != nil {
+		dir := writeRoot(t, config, public)
+		if err := os.CopyFS(dir, os.DirFS(upgradeFixture)); err != nil {
 			t.Fatal(err)
 		}
-		if info.Selections["registry.terraform.io/tonypottera24/git"] != want {
-			t.Fatalf("dependency lock did not select git %s", want)
-		}
+		cliRoot(dir).run(t, "init -input=false -no-color")
+		return dir
 	}
-	checkVersion(from)
+	dir := project(old)
+	root := cliRoot(dir)
+	random := readProviderLocks(t, upgradeFixture)[randomAddress]
+	if random.Version == "" || len(random.Hashes) == 0 {
+		t.Fatal("expected a locked random provider with checksums")
+	}
+	root.checkUpgradeLocks(t, "initial init", from, random)
 	root.run(t, "apply -auto-approve")
 	before := root.run(t, "state pull")
 	original := decodeSnapshot(t, before)
 	id := original.resource(t, "example").Instances[0].Attributes.ID
+	marker := original.resource(t, "marker").Instances[0].Attributes.ID
 	if original.Lineage == "" || original.Serial == 0 {
 		t.Fatal("expected a saved snapshot before upgrade")
 	}
@@ -126,24 +185,32 @@ func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string
 	// its old lock in place until Terraform performs the same-branch upgrade.
 	candidate := writeRoot(t, next, public)
 	cliRoot(candidate).run(t, "init -backend=false -input=false")
+	destination := readProviderLocks(t, candidate)
+	if len(destination) != 1 || destination[gitAddress].Version != to {
+		t.Fatalf("expected only git %s in the destination lock", to)
+	}
 	writeFile(t, filepath.Join(dir, "main.tf"), string(next), 0600)
 	instructions := filepath.Join(dir, "from.tfmigrate.hcl")
 	writeFile(t, instructions, migrationSource(from, public != ""), 0600)
 	runCommand(t, dir, "terraform", "state", "migrate", "-upgrade", "-input=false", "-no-color",
 		"-source-provider-lock-file=.terraform.lock.hcl", "-destination-provider-lock-file="+filepath.Join(candidate, ".terraform.lock.hcl"))
-	checkVersion(to)
+	root.checkUpgradeLocks(t, "state migrate -upgrade", to, random)
+	if tip() != start {
+		t.Fatal("state migrate -upgrade changed the Git tip")
+	}
 	if err := os.Remove(instructions); err != nil {
 		t.Fatal(err)
 	}
 	root.run(t, "init -input=false")
+	root.checkUpgradeLocks(t, "post-upgrade init", to, random)
 	if root.run(t, "state pull") != before || tip() != start {
-		t.Fatal("upgrade changed the snapshot or Git tip")
+		t.Fatal("snapshot or Git tip changed after reinitialization")
 	}
 	root.run(t, "plan -detailed-exitcode")
 
 	// A second checkout must observe the lock and then the committed update.
 	changed := bytes.Replace(next, []byte("hello from Git"), []byte("after upgrade"), 1)
-	peer := cliRoot(checkout(t, next, public))
+	peer := cliRoot(project(next))
 	checkLockedPlan(t, remote, dir, string(peer))
 	for _, wd := range []string{dir, string(peer)} {
 		writeFile(t, filepath.Join(wd, "main.tf"), string(changed), 0600)
@@ -152,6 +219,9 @@ func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string
 	updated := decodeSnapshot(t, peer.run(t, "state pull"))
 	if updated.Lineage != original.Lineage || updated.Serial <= original.Serial || updated.resource(t, "example").Instances[0].Attributes.ID != id {
 		t.Fatal("expected a higher serial with unchanged lineage and resource ID")
+	}
+	if updated.resource(t, "marker").Instances[0].Attributes.ID != marker {
+		t.Fatal("the unrelated random_id changed")
 	}
 	peer.run(t, "plan -detailed-exitcode")
 	if runCommand(t, remote, "git", "ls-tree", "--name-only", tip()) != files {
