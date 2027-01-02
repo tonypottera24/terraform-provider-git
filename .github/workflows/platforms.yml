@@ -1,0 +1,122 @@
+name: Native provider tests
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Provider tag for packaged tests
+        required: false
+        type: string
+      archives:
+        description: Same-run artifact ID for the release or verified Registry ZIPs
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test ${{ matrix.platform }}
+    strategy:
+      # Keep results for the other platforms when one fails.
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux_amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux_arm64
+          - runner: macos-26-intel
+            platform: darwin_amd64
+          - runner: macos-latest
+            platform: darwin_arm64
+          - runner: windows-latest
+            platform: windows_amd64
+          - runner: windows-11-arm
+            platform: windows_arm64
+    runs-on: ${{ matrix.runner }}
+    services:
+      moto:
+        # Only Linux amd64 uses Docker and runs the S3 import suite.
+        image: ${{ matrix.platform == 'linux_amd64' && 'motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219' || '' }}
+        # Only this runner needs the disposable S3 endpoint.
+        ports:
+          - "127.0.0.1::5000"
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:5000/"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tests use local bare repositories and need no checkout credentials.
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          # The Windows ARM image can also run x64 tools. Require the native Go test binary.
+          architecture: ${{ endsWith(matrix.platform, '_arm64') && 'arm64' || 'x64' }}
+      - name: Check the provider test platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: test "$(go env GOOS)_$(go env GOARCH)" = "$PLATFORM"
+      - uses: ./.github/actions/terraform-alpha
+        with:
+          platform: ${{ matrix.platform }}
+      - name: Check Terraform formatting
+        if: matrix.platform == 'linux_amd64'
+        run: terraform fmt -check -recursive examples
+      - uses: tonypottera24/github-actions/actions/check-go-quality@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
+        if: matrix.platform == 'linux_amd64'
+      - name: Select the packaged provider for manual runs
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ARCHIVES: ${{ inputs.archives }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$ARCHIVES"
+          test -n "${TAG#v}"
+          echo "TF_ACC_RELEASE=${TAG#v}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          artifact-ids: ${{ inputs.archives }}
+          path: dist
+      - name: Install Linux Secret Service test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          mirror=https://azure.archive.ubuntu.com/ubuntu
+          # The Azure Ubuntu archive has no arm64 indexes. Ubuntu publishes them on Ports.
+          if [[ $(dpkg --print-architecture) == arm64 ]]; then
+            mirror=https://ports.ubuntu.com/ubuntu-ports
+          fi
+          sudo sed -i "s|^URIs: .*|URIs: $mirror|" /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          # Each test starts its own session without desktop login integration.
+          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring openssh-server
+      - name: Test Git transactions and Terraform CLI
+        id: go-tests
+        if: matrix.platform == 'linux_amd64'
+        uses: tonypottera24/github-actions/actions/run-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
+        env:
+          TF_ACC: "1"
+          TF_ACC_MOTO_PORT: ${{ job.services.moto.ports['5000'] }}
+        with:
+          race: 'true'
+      - name: Report Go coverage
+        if: matrix.platform == 'linux_amd64'
+        uses: tonypottera24/github-actions/actions/report-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
+        with:
+          profile: ${{ steps.go-tests.outputs.profile }}
+          minimum: '85'
+      - name: Test Linux Secret Service and encrypted Git state over OpenSSH
+        if: matrix.platform == 'linux_arm64'
+        env:
+          TF_ACC: "1"
+        run: go test -count=1 -v -run '^TestLinuxKeyring$' .
+      - name: Test native desktop keyring and encrypted Git state
+        if: runner.os != 'Linux'
+        env:
+          TF_ACC: "1"
+        run: go test -count=1 -v -run '^TestDesktopKeyring$' .

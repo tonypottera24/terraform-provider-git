@@ -105,6 +105,15 @@ func TestRegistryPublication(t *testing.T) {
 		}
 	})
 
+	// The optional native jobs receive only ZIPs from a successful verification.
+	// Require an empty destination so earlier packages cannot join the artifact.
+	archives := dir
+	if dest := os.Getenv("TF_REGISTRY_ARCHIVES"); dest != "" {
+		if err := os.Mkdir(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		archives = dest
+	}
 	for _, platform := range releasePlatforms {
 		name := prefix + platform + ".zip"
 		t.Run(platform, func(t *testing.T) {
@@ -116,7 +125,7 @@ func TestRegistryPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			path := filepath.Join(dir, name)
+			path := filepath.Join(archives, name)
 			archive := t.Run("archive", func(t *testing.T) {
 				if savePublicFile(t, base+name, path) != release.digests[name] {
 					t.Fatal("ZIP does not match the signed checksum")

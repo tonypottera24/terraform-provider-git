@@ -243,17 +243,20 @@ CI requires at least 85% statement coverage. The total includes the in-process
 Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
-The [Test workflow](.github/workflows/test.yml) runs three jobs in parallel
-for pull requests, pushes to `main` and release builds. The required
-`Git state provider` check passes only when all three succeed.
+The [Test workflow](.github/workflows/test.yml) runs the
+[native tests](.github/workflows/platforms.yml) on all six release platforms.
+Pull requests and pushes to `main` build the provider from source. Release
+runs install the exact ZIP for each runner. The required `Git state provider`
+check passes only when all six jobs succeed.
 
 | Runner | Native store | Test scope |
 | --- | --- | --- |
 | Linux amd64 | Secret Service | Full suite with the race detector, coverage, OpenSSH and Moto |
-| macOS arm64 | Keychain | Native key enrollment and encrypted Git state |
-| Windows amd64 | Credential Manager | Native key enrollment and encrypted Git state |
+| Linux arm64 | Secret Service | Native key enrollment and encrypted Git state over OpenSSH |
+| macOS amd64 and arm64 | Keychain | Native key enrollment and encrypted Git state |
+| Windows amd64 and arm64 | Credential Manager | Native key enrollment and encrypted Git state |
 
-On Linux, `TestTerraformS3Import` uses Terraform's S3 backend to create
+On Linux amd64, `TestTerraformS3Import` uses Terraform's S3 backend to create
 versioned state and a native lock in Moto. It checks
 that `import-s3` rejects stale versions and active locks, leaves S3 history
 unchanged, and preserves the exact snapshot in both Git storage modes.
@@ -283,7 +286,7 @@ login. It checks that an unenrolled account cannot read the identity or
 change the branch, then removes both test entries and verifies their absence.
 These jobs use local Git upload and receive processes for transport.
 
-All three platforms check `key init`, `key public` in a fresh process,
+All six platforms check `key init`, `key public` in a fresh process,
 duplicate enrollment and encrypted state updates from both checkouts.
 
 In both encryption modes, `TestTerraformOpenSSH` uses separate SSH keys for
@@ -315,10 +318,10 @@ git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"
 ```
 
-The workflow builds and checks all six archives once. The three test jobs
-install the Linux amd64, macOS arm64 and Windows amd64 ZIPs from that build.
-After they pass, the signing job downloads the same artifact by ID and
-verifies the checksums. It uses the `release` environment, which
+The workflow builds all six archives once. Each native runner installs its
+ZIP from that build and exercises encrypted state with the OS keyring.
+After all six jobs pass, the signing job downloads the same artifact by ID
+and verifies the checksums. It uses the `release` environment, which
 must allow only `main`. Its `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` secrets
 must match the [release public key](.github/release-key.asc). Only that
 job can publish a GitHub prerelease. Never replace a published archive.
@@ -351,7 +354,18 @@ log records the time, tag commit, HTTP status and result for each check.
   Linux amd64 directory. Compare the installed executable with the signed
   archive. No provider mirror, plugin cache or existing state is used.
 
-To run the same test locally on Linux amd64, fetch the tag and put the
+To run the native tests against a published version, add `-f native=true`.
+
+```sh
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7 -f native=true
+```
+
+Once verification passes, the workflow shares the six verified ZIPs with
+the same runners used for releases. Each runner installs its ZIP through a
+temporary filesystem mirror. These tests use the current test suite, so an
+older release may lack a feature it exercises.
+
+To run the Registry checks locally on Linux amd64, fetch the tag and put the
 pinned Terraform CLI, Go, Git, `gpg` and `gpgv` on `PATH`.
 
 ```sh

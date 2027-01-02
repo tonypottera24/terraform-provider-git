@@ -123,17 +123,18 @@ disposable Git repositories, a local SSH transport and a simulated S3
 endpoint. The branch checks ran in both encryption modes with mock keyrings
 or environment identities.
 
-The [CI workflow](https://github.com/tonypottera24/terraform-provider-git/blob/main/.github/workflows/test.yml)
-extends the [manual keyring checks](https://github.com/tonypottera24/terraform-provider-git/issues/30).
+The [native CI tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/.github/workflows/platforms.yml)
+extend the [manual keyring checks](https://github.com/tonypottera24/terraform-provider-git/issues/30).
 Each platform tests enrollment, reading the public recipient in a fresh
 process, rejecting duplicate enrollment and sharing encrypted state.
 
 | Platform | Accounts and failure case |
 | --- | --- |
-| Linux amd64 | Two isolated GNOME Keyring sessions use the same Git email. An unreachable Secret Service blocks access. |
-| macOS arm64 | Two Git emails use the runner's Keychain. A third email has no identity. |
-| Windows amd64 | Two Git emails use the runner's Credential Manager. A third email has no identity. |
+| Linux amd64 and arm64 | Two isolated GNOME Keyring sessions use the same Git email. An unreachable Secret Service blocks access. |
+| macOS amd64 and arm64 | Two Git emails use the runner's Keychain. A third email has no identity. |
+| Windows amd64 and arm64 | Two Git emails use the runner's Credential Manager. A third email has no identity. |
 
 Only Linux tests separate sessions and a service outage. The tests do not
-cover desktop login, persistence after a reboot, Linux arm64, macOS Intel
-or Windows arm64.
+cover desktop login or persistence after a reboot. Linux amd64 also runs
+the full CLI, OpenSSH and simulated S3 suites. The other five jobs focus on
+native key storage and encrypted Git state.
