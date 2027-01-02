@@ -18,9 +18,13 @@ The result is `refs/heads/state/network`.
 branch_ref(branch string) string
 ```
 
-Pass the short name without a `refs/heads/` prefix. Use the same short
-name in `git_branch`. Passing the function result back as a branch name
-adds the prefix a second time and selects a different branch.
+Use the same short name in `branch_ref`, `git_branch` and the provider's
+`-branch` flag. The result is a full Git ref. Passing that result back
+as a branch name in alpha.6 adds the prefix a second time.
+
+The development build rejects any input starting with `refs/`, including
+branch, tag and remote-tracking refs. A name such as `team/refs/heads/demo`
+still works because the prefix occurs inside the name.
 
 An empty name, a leading dash or a name rejected by `git check-ref-format`
 produces an error. This function requires the Git executable. It does

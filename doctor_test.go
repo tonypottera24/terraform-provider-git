@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestManagementRejectsFullRef(t *testing.T) {
+	// A full ref should fail even before Git or any credentials are needed.
+	t.Setenv("PATH", t.TempDir())
+	for _, args := range [][]string{
+		{"doctor"},
+		{"import-s3", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed"},
+		{"rekey", "-expect", "reviewed"},
+		{"migrate", "-expect", "reviewed"},
+	} {
+		var out bytes.Buffer
+		err := manage(t.Context(), append(args, "-branch", "refs/heads/state/demo"), &out)
+		if err == nil || !strings.Contains(err.Error(), "short branch name") || out.Len() != 0 {
+			t.Errorf("%s should reject a full ref before remote lookup, got %v", args[0], err)
+		}
+	}
+}
+
 func TestDoctor(t *testing.T) {
 	remote := repository(t)
 	t.Chdir(t.TempDir())

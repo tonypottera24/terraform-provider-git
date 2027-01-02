@@ -125,8 +125,9 @@ terraform state list
 ## State store settings
 
 * `branch` (required, string) is a short branch name such as `state/demo`.
-  Omit `refs/heads/`. Including it selects a different branch. Use one
-  dedicated branch per root module. Only the `default` workspace is supported.
+  Use one dedicated branch per root module. Only the `default` workspace is
+  supported. Names starting with `refs/` can select a different branch in
+  alpha.6. The development build [rejects these names](guides/provider-support.md#check-branch-names-before-upgrading).
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Its fetch and push URLs must be identical and use SSH.
 * `encrypt` (optional, boolean) defaults to `true`. The provider encrypts

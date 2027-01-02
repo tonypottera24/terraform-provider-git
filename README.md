@@ -34,6 +34,10 @@ terraform {
 ```
 
 Set `branch` to a dedicated short branch name for each root module.
+Use `state/network` in HCL and with `-branch`. The development build rejects
+names starting with `refs/`. If you already use one,
+[check the stored state before upgrading](docs/guides/provider-support.md#check-branch-names-before-upgrading).
+
 The optional `remote` selects a Git remote in the checkout and defaults to
 `origin`. Use a separate remote such as `states` for a private state repository.
 
