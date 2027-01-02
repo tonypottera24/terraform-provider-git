@@ -5,23 +5,33 @@ page_title: "Terraform CLI support"
 # Terraform CLI support
 
 Use Terraform `1.17.0-alpha20260827` with
-`TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`. These results cover the Linux amd64
-[0.1.0-alpha.5 package](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.5)
-and local source builds. The tests used the `default` workspace,
-disposable Git repositories and `terraform_data`.
-Each result applies to **both** default age encryption and `encrypt = false`.
+`TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`. The command tables cover Linux amd64,
+the `default` workspace and both storage modes (default age encryption and
+`encrypt = false`). A pass covers only the operation and flags shown.
 
 **Keep locking enabled.** A write with `-lock=false` can leave real resources
 ahead of the saved state. **Do not use native migration to populate a new
 Git branch** on this Terraform build.
 
-The tables list the tested forms of each `terraform` command. A pass covers
-only the indicated operation. The
-[CLI tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/native_cli_test.go)
-and [workflow tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/terraform_test.go)
-check both successful operations and expected failures. We checked version
-changes, local backups and a successful resource query in separate manual
-drills.
+## Test scope
+
+The [CLI tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/native_cli_test.go)
+use disposable Git repositories and `terraform_data`. They check successful
+operations and verify that rejected writes leave the snapshot intact.
+For example, a passing migration test can confirm that Terraform **cannot**
+write to an unlocked destination.
+
+- **Published package.** The [alpha.8 Linux amd64 job](https://github.com/tonypottera24/terraform-provider-git/actions/runs/53291257909/job/165036177950)
+  ran the full CLI suite with the verified ZIP. The other five jobs in the
+  [six-platform run](https://github.com/tonypottera24/terraform-provider-git/actions/runs/53291257909)
+  tested native key storage and encrypted Git updates.
+- **Source builds.** Pull requests and pushes to `main` build the provider
+  from source. The new backup and query tests passed locally with both a
+  source build and the [published alpha.8 ZIP](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.8).
+- **Earlier manual checks.** During the [alpha.5 checks](https://github.com/tonypottera24/terraform-provider-git/issues/16),
+  changing the provider pin with `init -upgrade` failed. The
+  [two-client drill](https://github.com/tonypottera24/terraform-provider-git/issues/8#issuecomment-8294153078)
+  measured how long the CLI waited for a lock.
 
 ## Initialization and migration
 
@@ -32,7 +42,7 @@ drills.
 | `init -upgrade` | Limited | Works with the existing pin. Changing the state provider version directs you to `state migrate -upgrade`. |
 | `state migrate` from Git to local | Pass | Copies the snapshot, including lineage and serial. Stop writers first. The source was read without a Git lock and the local copy is plaintext. |
 | `state migrate` from local or another Git branch into new Git state | Blocked | The CLI attempts a write without acquiring the destination lock. The provider rejects it. The source stays intact and the destination branch is absent. [Issue #17](https://github.com/tonypottera24/terraform-provider-git/issues/17) |
-| `state migrate -upgrade` | Limited | Reusing an identical snapshot on the same branch succeeds. Copying into a new Git branch hits the same lock failure. |
+| `state migrate -upgrade` | Limited | Upgrading from alpha.7 to alpha.8 on the same branch preserves the snapshot. Copying into a new Git branch hits the same lock failure. |
 
 For a one-time S3 copy, see [Import state from S3](import-s3.md).
 
@@ -43,11 +53,13 @@ If you still use alpha.6, [check your branch name](provider-support.md#check-bra
 and see the [alpha.7 guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.7/docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
 Removing a leading `refs/` can select a different state.
 
+The [direct installation check](https://github.com/tonypottera24/terraform-provider-git/actions/runs/53291257909/job/165035993764)
+compared a clean Linux amd64 installation with the signed alpha.8 ZIP.
 The [upgrade test](https://github.com/tonypottera24/terraform-provider-git/blob/main/upgrade_linux_test.go)
-checks both encrypted and plaintext branches. It verifies that the Git tip,
-snapshot and other provider selections and checksums stay unchanged during
-the upgrade. After a clean plan, it checks lock contention and confirms that
-a second checkout sees the next update with the same lineage and resource IDs.
+installed alpha.7 and alpha.8 directly from the Registry. It verified that
+the Git tip, snapshot and other provider selections and checksums stayed
+unchanged. After a clean plan, it checked lock contention and confirmed that
+a second checkout saw the next update with the same lineage and resource IDs.
 
 Pause all writers. Record the remote tip and protect the output of
 `terraform state pull` as plaintext. Keep the same SSH remote, branch,
@@ -120,7 +132,7 @@ deciding how to reconcile them.
 
 The [OpenSSH tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/openssh_linux_test.go)
 interrupted the state push during a locked, in-place update with the
-alpha.7 package and a source build. Both storage modes behaved the same.
+alpha.8 package and a source build. Both storage modes behaved the same.
 
 | Simulated failure | Result |
 | --- | --- |
@@ -177,15 +189,21 @@ plaintext branch stores its state history in the local Git object database.
 ### Backups and recovery
 
 **Record the full unlocked branch tip before editing state** and retain
-the keys for that revision. After `state mv`, `state rm` and
-`state replace-provider`, the snapshot at that commit matched the
-pre-edit `state pull`. Only the local backend wrote a timestamped backup.
-On Git, `.terraform/terraform.tfstate` holds configuration metadata.
+the keys for that revision. In both Git modes, the snapshot at that commit
+matched the pre-edit `state pull`. The file `.terraform/terraform.tfstate`
+holds configuration metadata. Do not use it as a backup.
 
-In [separate tests](https://github.com/tonypottera24/terraform-provider-git/issues/18),
-`state rm` and `state replace-provider` accepted `-backup=manual.backup`
-and modified state without writing that file. `state mv` with the same
-option failed before changing state.
+The [backup tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/backup_test.go)
+compare each backup with the pre-edit snapshot. The local backend wrote
+a timestamped backup by default and used the requested path with
+`-backup=manual.backup`. The same commands on Git showed the
+[backup limitation](https://github.com/tonypottera24/terraform-provider-git/issues/18)
+in both modes.
+
+| Command on Git | Default | With `-backup=manual.backup` |
+| --- | --- | --- |
+| `state mv` | Moved the binding without a local backup. | Rejected the move. The snapshot stayed unchanged. |
+| `state rm`, `state replace-provider` | Edited state without a local backup. | Edited state without writing the requested file. |
 
 For a mistaken removal, [recover the binding](recover-binding.md) with
 the original import ID. Neither `import` nor `state push` can require a
@@ -208,12 +226,7 @@ and investigate before proceeding. For a reviewed S3 snapshot, use the
 | `output`, `show` | Pass | `output` returned default, raw and JSON values. `show` displayed current state and saved plans in text and JSON. |
 | `console`, `providers`, `providers schema -json`, `graph` | Pass | Reads work with the configured store. These commands failed when the state remote was unavailable. |
 | `validate`, `test` | Independent in this fixture | Configuration validation and a plan-only test succeeded with the state remote unavailable. [`validate` also accepted invalid state store settings](provider-support.md#validate-state-store-settings). |
-| `query` | Pass | A manual query returned the expected resource without changing Git refs. CI checks the errors for an unavailable remote and for a configuration with no resources to query. |
-
-For the successful query we used Terraform's
-[test provider](https://github.com/hashicorp/terraform/tree/ff79b3b490ca06ec4acc0003212f46a0e89c9008/internal/provider-simple-v6)
-and [list block](https://github.com/hashicorp/terraform/blob/ff79b3b490ca06ec4acc0003212f46a0e89c9008/internal/command/e2etest/testdata/query-provider/main.tfquery.hcl)
-from a local mirror. The query returned `static_id`.
+| `query`, `query -json` | Pass | With Terraform's [test provider](https://github.com/hashicorp/terraform/tree/v1.17.0-alpha20260827/internal/provider-simple-v6), the [JSON query](https://github.com/tonypottera24/terraform-provider-git/blob/main/query_test.go) returned one resource with ID `static_id` and left the snapshot and Git refs unchanged. The CLI also detected an unavailable remote and a missing list block. |
 
 Local formatting, module and plugin distribution, version information,
 authentication and HCP operations are outside this state store matrix.
