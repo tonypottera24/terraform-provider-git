@@ -190,27 +190,26 @@ func checkout(t *testing.T, hcl []byte, publicKeys string) string {
 	return wd
 }
 
-// Keep a real apply at its approval prompt. Both early failure on the pinned
-// alpha and a future timeout must leave the owner's lock and state untouched.
-func checkLockedPlan(t *testing.T, remote, owner, contender string) {
+// Hold a real apply on either backend. The caller observes the lock at
+// the remote before testing a competing operation, then declines the apply.
+func holdReplacement(t *testing.T, owner string) (context.Context, func()) {
 	t.Helper()
-	const branch = "state/demo"
-	rev := func(name string) string { return runCommand(t, remote, "git", "rev-parse", name) }
-	before := rev(branch)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
 	apply := exec.CommandContext(ctx, "terraform", "apply", "-input=true", "-no-color", "-replace=terraform_data.example")
 	apply.Dir = owner
 	var output bytes.Buffer
 	apply.Stdout = &output
 	input, err := apply.StdinPipe()
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
 	if err := apply.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	defer func() {
+	return ctx, func() {
+		defer cancel()
 		// Decline the replacement even when a check fails.
 		_, err := input.Write([]byte("no\n"))
 		input.Close()
@@ -218,6 +217,19 @@ func checkLockedPlan(t *testing.T, remote, owner, contender string) {
 		if err != nil || ctx.Err() != nil || !strings.Contains(output.String(), "Apply cancelled") {
 			t.Errorf("could not decline the holding apply: write=%v, wait=%v, context=%v", err, waitErr, ctx.Err())
 		}
+	}
+}
+
+// Keep a real apply at its approval prompt. Both early failure on the pinned
+// alpha and a future timeout must leave the owner's lock and state untouched.
+func checkLockedPlan(t *testing.T, remote, owner, contender string) {
+	t.Helper()
+	const branch = "state/demo"
+	rev := func(name string) string { return runCommand(t, remote, "git", "rev-parse", name) }
+	before := rev(branch)
+	ctx, decline := holdReplacement(t, owner)
+	defer func() {
+		decline()
 		if rev(branch+"^{tree}") != rev(before+"^{tree}") {
 			t.Error("declined apply did not restore the original unlocked tree")
 		}

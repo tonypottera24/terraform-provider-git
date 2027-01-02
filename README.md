@@ -217,15 +217,23 @@ The provider rejects workspace deletion and unexpected files in a state branch.
 
 ## Development
 
-Run `go test -race ./...` for the Go tests alone. To include Terraform CLI
-acceptance tests and reproduce the CI coverage report, put the pinned
-Terraform alpha on `PATH`. On Linux, install the OpenSSH client and server
-(`ssh`, `ssh-keygen`, and `/usr/sbin/sshd`) and GNU `timeout`. Run the
-following commands from the module root as a regular user.
+Run `go test -race ./...` for the Go tests alone. For the full Linux CI
+suite, put the pinned Terraform alpha on `PATH` and install the OpenSSH
+client and server (`ssh`, `ssh-keygen`, and `/usr/sbin/sshd`) and GNU `timeout`.
+
+Start a disposable Moto server in a separate terminal. Stop it with Ctrl+C
+after the tests finish.
+
+```sh
+docker run --rm -p 127.0.0.1:5000:5000 motoserver/moto:5.2.7
+```
+
+Run the following commands from the module root as a regular user. If you
+omit `TF_ACC_MOTO_PORT`, the local suite skips the Moto test.
 
 ```sh
 profile=$(mktemp)
-TF_ACC=1 go test -count=1 -race -v -coverprofile="$profile" ./...
+TF_ACC=1 TF_ACC_MOTO_PORT=5000 go test -count=1 -race -v -coverprofile="$profile" ./...
 go tool cover -func="$profile"
 rm "$profile"
 ```
@@ -234,14 +242,17 @@ CI requires at least 85% statement coverage. The total includes the in-process
 Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
-Tests use disposable Git repositories and synthetic identities. Most tests
-run Git's upload and receive programs directly. An in-process S3 fixture tests
-import without cloud credentials.
+The [Test workflow](.github/workflows/test.yml) starts Moto for pull requests,
+pushes to `main`, and release builds. `TestTerraformS3Import` uses Terraform's
+S3 backend to create versioned state and a native lock in Moto. It checks
+that `import-s3` rejects stale versions and active locks, leaves S3 history
+unchanged, and preserves the exact snapshot in both Git storage modes.
+A fresh checkout must produce a plan with no changes. The in-process S3
+fixture still tests races and incomplete downloads.
 
-The [Test workflow](.github/workflows/test.yml) runs `TestTerraformOpenSSH`
-on the Linux runner for pull requests, pushes to `main`, and release builds.
-The test starts OpenSSH on loopback with temporary keys. It needs no hosted
-state repository, persistent SSH keys, or running SSH service.
+The import test and `TestTerraformOpenSSH` use disposable Git repositories
+and start OpenSSH on loopback with temporary keys. Neither test needs cloud
+credentials, a hosted state repository, or a running SSH service.
 
 In both encryption modes, two writers use separate SSH keys to contend for
 a lock. A read-only client can pull state but cannot publish a lock. A Git
