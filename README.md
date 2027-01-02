@@ -392,6 +392,20 @@ log records the time, tag commit, HTTP status and result for each check.
   Linux amd64 directory. Compare the installed executable with the signed
   archive. No provider mirror, plugin cache or existing state is used.
 
+For a failed version check, compare the first two Registry responses in the log.
+
+| Version list | Exact version | Interpretation |
+| --- | --- | --- |
+| No entry | HTTP 404 | Neither endpoint shows the release yet. |
+| No entry | Matching version, tag and repository | The list may be delayed. Check the download records and direct install separately. |
+| Entry with incomplete or duplicate platform records | Any result | The log names missing platforms and counts extra or duplicate records. |
+
+Each Registry response includes the available cache details in the log.
+`Age` is in seconds, `Last-Modified` is in UTC and `X-Cache` reports a
+recognized cache result. A dash means unavailable. These values can help
+compare responses, but cannot establish why delivery failed. A successful
+direct install does not override a failed version check.
+
 To run the native tests against a published version, add `-f native=true`.
 
 ```sh

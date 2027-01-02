@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,46 @@ type registryKey struct {
 	Armor string `json:"ascii_armor"`
 }
 
+type registryIndex struct {
+	Versions []struct {
+		Version   string
+		Platforms []struct{ OS, Arch string }
+	}
+}
+
+var errVersionAbsent = errors.New("version list has no entry for this release")
+
+func (index registryIndex) check(version string) error {
+	if index.Versions == nil {
+		return errors.New("Registry response lacks a versions array")
+	}
+	listed := false
+	missing := slices.Clone(releasePlatforms)
+	extra := 0
+	for _, entry := range index.Versions {
+		if entry.Version != version {
+			continue
+		}
+		listed = true
+		for _, p := range entry.Platforms {
+			// Count duplicates and unknown platforms without logging response data.
+			i := slices.Index(missing, p.OS+"_"+p.Arch)
+			if i < 0 {
+				extra++
+				continue
+			}
+			missing = slices.Delete(missing, i, i+1)
+		}
+	}
+	if !listed {
+		return errVersionAbsent
+	}
+	if len(missing) != 0 || extra != 0 {
+		return fmt.Errorf("version listed with missing platforms %v and %d extra or duplicate records", missing, extra)
+	}
+	return nil
+}
+
 // Registry endpoints can become available at different times. Keep independent
 // results in the run log even if the version list or a document is missing.
 func TestRegistryPublication(t *testing.T) {
@@ -67,29 +108,17 @@ func TestRegistryPublication(t *testing.T) {
 	dir := t.TempDir()
 	t.Logf("%s at %s, checked %s", tag, runCommand(t, ".", "git", "rev-parse", "--verify", ref+"^{commit}"), time.Now().UTC().Format(time.RFC3339))
 
+	var listErr error
 	t.Run("version_list", func(t *testing.T) {
-		var index struct {
-			Versions []struct {
-				Version   string
-				Platforms []struct{ OS, Arch string }
-			}
-		}
-		registryJSON(t, registryAPI+"/versions", &index)
-		var found []string
-		for _, entry := range index.Versions {
-			if entry.Version == version {
-				for _, p := range entry.Platforms {
-					found = append(found, p.OS+"_"+p.Arch)
-				}
-			}
-		}
-		slices.Sort(found)
-		if !slices.Equal(found, releasePlatforms) {
-			t.Fatalf("version list does not advertise the expected six platforms for %s (found %d)", tag, len(found))
+		var index registryIndex
+		publicGET(t, registryAPI+"/versions").decode(t, &index)
+		listErr = index.check(version)
+		if listErr != nil {
+			t.Fatalf("%s: %v", tag, listErr)
 		}
 	})
 	t.Run("documentation", func(t *testing.T) {
-		checkRegistryDocs(t, ref, version)
+		checkRegistryDocs(t, ref, version, errors.Is(listErr, errVersionAbsent))
 	})
 
 	var release publishedRelease
@@ -100,7 +129,7 @@ func TestRegistryPublication(t *testing.T) {
 	}
 	t.Run("manifest", func(t *testing.T) {
 		name := release.prefix + "manifest.json"
-		data := publicBytes(t, release.base+name)
+		data := publicGET(t, release.base+name).bytes(t)
 		if fmt.Sprintf("%x", sha256.Sum256(data)) != release.digests[name] || !bytes.Equal(data, taggedFile(t, ref, "terraform-registry-manifest.json")) {
 			t.Fatal("manifest differs from the signed release or tag")
 		}
@@ -120,7 +149,7 @@ func TestRegistryPublication(t *testing.T) {
 			osName, arch, _ := strings.Cut(platform, "_")
 			metadata := t.Run("registry", func(t *testing.T) {
 				var pkg registryPackage
-				registryJSON(t, registryAPI+"/"+version+"/download/"+osName+"/"+arch, &pkg)
+				publicGET(t, registryAPI+"/"+version+"/download/"+osName+"/"+arch).decode(t, &pkg)
 				if err := pkg.check(platform, release); err != nil {
 					t.Fatal(err)
 				}
@@ -167,9 +196,15 @@ func (r publishedRelease) download(t *testing.T, platform, dir string) string {
 	return path
 }
 
-// Only request known public endpoints. Never follow a URL provided in a
-// Registry record or print response bodies or temporary redirect URLs.
-func publicResponse(t *testing.T, url string) io.ReadCloser {
+// Keep the original public URL for diagnostics. A redirect may contain a signed URL.
+type publicResponse struct {
+	url    string
+	status int
+	body   io.ReadCloser
+}
+
+// Only request known public endpoints. Never follow a URL from a Registry record.
+func publicGET(t *testing.T, url string) publicResponse {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	if err != nil {
@@ -179,35 +214,63 @@ func publicResponse(t *testing.T, url string) io.ReadCloser {
 	if err != nil {
 		t.Fatalf("GET %s failed (%T)", url, errors.Unwrap(err))
 	}
-	t.Logf("GET %s returned HTTP %d", url, res.StatusCode)
-	if res.StatusCode != http.StatusOK {
-		res.Body.Close()
-		t.Fatalf("expected HTTP 200, got %d", res.StatusCode)
+	if req.URL.Host == "registry.terraform.io" {
+		t.Logf("GET %s returned HTTP %d %s", url, res.StatusCode, cacheSummary(res.Header))
+	} else {
+		t.Logf("GET %s returned HTTP %d", url, res.StatusCode)
 	}
-	return res.Body
+	return publicResponse{url: url, status: res.StatusCode, body: res.Body}
 }
 
-func publicBytes(t *testing.T, url string) []byte {
+// Log only parsed cache metadata. Unrecognized headers never affect acceptance.
+func cacheSummary(h http.Header) string {
+	age, modified, cache := "-", "-", "-"
+	if seconds, err := strconv.ParseUint(h.Get("Age"), 10, 64); err == nil {
+		age = strconv.FormatUint(seconds, 10)
+	}
+	if date, err := http.ParseTime(h.Get("Last-Modified")); err == nil {
+		modified = date.UTC().Format(time.RFC3339)
+	}
+	switch value := h.Get("X-Cache"); value {
+	case "Hit from cloudfront", "Miss from cloudfront", "RefreshHit from cloudfront", "Error from cloudfront":
+		cache = value
+	case "":
+	default:
+		cache = "other"
+	}
+	return fmt.Sprintf("Age=%s Last-Modified=%s X-Cache=%q", age, modified, cache)
+}
+
+func (r publicResponse) checkedBody(t *testing.T) io.ReadCloser {
 	t.Helper()
-	body := publicResponse(t, url)
+	if r.status != http.StatusOK {
+		r.body.Close()
+		t.Fatalf("expected HTTP 200, got %d", r.status)
+	}
+	return r.body
+}
+
+func (r publicResponse) bytes(t *testing.T) []byte {
+	t.Helper()
+	body := r.checkedBody(t)
 	defer body.Close()
 	data, err := io.ReadAll(body)
 	if err != nil {
-		t.Fatalf("reading %s failed (%T)", url, err)
+		t.Fatalf("reading %s failed (%T)", r.url, err)
 	}
 	return data
 }
 
-func registryJSON(t *testing.T, url string, dest any) {
+func (r publicResponse) decode(t *testing.T, dest any) {
 	t.Helper()
-	if err := json.Unmarshal(publicBytes(t, url), dest); err != nil {
-		t.Fatalf("invalid Registry response from %s (%T)", url, err)
+	if err := json.Unmarshal(r.bytes(t), dest); err != nil {
+		t.Fatalf("invalid Registry response from %s (%T)", r.url, err)
 	}
 }
 
 func savePublicFile(t *testing.T, url, path string) string {
 	t.Helper()
-	body := publicResponse(t, url)
+	body := publicGET(t, url).checkedBody(t)
 	defer body.Close()
 	file, err := os.Create(path)
 	if err != nil {
@@ -233,14 +296,21 @@ func taggedFile(t *testing.T, ref, path string) []byte {
 	return out
 }
 
-func checkRegistryDocs(t *testing.T, ref, version string) {
+func checkRegistryDocs(t *testing.T, ref, version string, absentFromList bool) {
 	var page struct {
 		Version, Tag, Source string
 		Docs                 []struct{ ID, Path string }
 	}
-	registryJSON(t, registryAPI+"/"+version, &page)
+	res := publicGET(t, registryAPI+"/"+version)
+	if absentFromList && res.status == http.StatusNotFound {
+		t.Logf("v%s is absent from both the version list and the exact version endpoint", version)
+	}
+	res.decode(t, &page)
 	if page.Version != version || page.Tag != "v"+version || page.Source != releaseRepo {
 		t.Fatal("Registry version, tag or source repository differs")
+	}
+	if absentFromList {
+		t.Logf("v%s is available at the exact version endpoint but absent from the list (possible listing delay)", version)
 	}
 	paths := strings.Split(runCommand(t, ".", "git", "ls-tree", "-r", "--name-only", ref, "--", "docs"), "\n")
 	if !slices.Contains(paths, "docs/index.md") {
@@ -269,7 +339,7 @@ func checkRegistryDocs(t *testing.T, ref, version string) {
 					}
 				}
 			}
-			registryJSON(t, "https://registry.terraform.io/v2/provider-docs/"+id, &doc)
+			publicGET(t, "https://registry.terraform.io/v2/provider-docs/"+id).decode(t, &doc)
 			a := doc.Data.Attributes
 			if doc.Data.ID != id || a.Path != path || a.Truncated || a.Content != string(taggedFile(t, ref, path)) {
 				t.Fatal("document is truncated or differs from the tag")
