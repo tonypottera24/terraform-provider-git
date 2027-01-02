@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
@@ -123,11 +124,30 @@ func (b branch) head(ctx context.Context, dir string) (string, error) {
 		}
 		return "", fmt.Errorf("check the SSH remote and access to the state repository: %w", err)
 	}
-	oid, ref, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\t")
-	if !ok || ref != b.ref || oid == "" {
-		return "", errors.New("unexpected Git reference advertisement")
+	return advertisedTip(out, b.ref)
+}
+
+// ls-remote matches patterns at any slash boundary, even for a full ref.
+// Only the exact name can establish the tip used for reads and push leases.
+var remoteRefLine = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})\t(refs/[^[:space:][:cntrl:]]+)$`)
+
+func advertisedTip(out []byte, ref string) (string, error) {
+	var tip string
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
+		match := remoteRefLine.FindStringSubmatch(line)
+		switch {
+		case match == nil:
+			return "", errors.New("unexpected Git reference advertisement")
+		case match[2] == ref:
+			if tip != "" {
+				return "", errors.New("duplicate Git reference advertisement")
+			}
+			tip = match[1]
+		case !strings.HasSuffix(match[2], "/"+ref):
+			return "", errors.New("unexpected Git reference advertisement")
+		}
 	}
-	return oid, nil
+	return tip, nil
 }
 
 func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
@@ -144,7 +164,12 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 	if err != nil {
 		return s, err
 	}
-	return b.readSnapshot(ctx, dir, strings.TrimSpace(string(oid)))
+	// If the branch vanished, Git can resolve the same argument as a
+	// short name on a different branch. Never read that branch's state.
+	if strings.TrimSpace(string(oid)) != head {
+		return s, errors.New("Git state branch changed during fetch")
+	}
+	return b.readSnapshot(ctx, dir, head)
 }
 
 func (b branch) readSnapshot(ctx context.Context, dir, tip string) (snapshot, error) {
@@ -229,7 +254,15 @@ func (b branch) publish(ctx context.Context, dir string, s snapshot, message str
 		return "", fmt.Errorf("check Git author and committer configuration: %w", err)
 	}
 	tip := strings.TrimSpace(string(id))
-	_, err = git(ctx, dir, nil, "push", "--force-with-lease="+b.ref+":"+s.tip, b.url, tip+":"+b.ref)
+	// Even a fully qualified explicit push destination can also match a
+	// branch whose short name is that ref. Git looks up mapped destinations
+	// exactly. In this private repository only the staged tip matches the
+	// source pattern, so the wildcard expands to the empty string.
+	src := "refs/terraform/" + tip
+	if _, err := git(ctx, dir, nil, "update-ref", src, tip); err != nil {
+		return "", err
+	}
+	_, err = git(ctx, dir, nil, "push", "--force-with-lease="+b.ref+":"+s.tip, b.url, src+"*:"+b.ref+"*")
 	if err != nil {
 		// A lost acknowledgement can follow a successful update. Confirm the exact
 		// commit before reporting success. Never repeat a push with an unknown result.

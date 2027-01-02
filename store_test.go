@@ -179,6 +179,128 @@ func TestIndependentBranchesAndRecovery(t *testing.T) {
 	check(t, r.Diagnostics, true)
 }
 
+func TestInvalidRefAdvertisements(t *testing.T) {
+	const ref = "refs/heads/state/demo"
+	oid := strings.Repeat("a", 40)
+	row := oid + "\t" + ref + "\n"
+	for name, output := range map[string]string{
+		"empty success":  "",
+		"duplicate":      row + row,
+		"conflict":       row + strings.Repeat("b", 40) + "\t" + ref + "\n",
+		"no separator":   oid + " " + ref + "\n",
+		"truncated":      row + "abcd\t" + ref + "\n",
+		"extra field":    oid + "\trefs/heads/team\t/" + ref + "\n",
+		"unrelated name": oid + "\trefs/heads/other\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tip, err := advertisedTip([]byte(output), ref); err == nil || tip != "" {
+				t.Fatal("invalid response must fail without selecting a commit")
+			}
+		})
+	}
+}
+
+func TestExactStateBranch(t *testing.T) {
+	for _, mode := range []string{"encrypted", "plaintext"} {
+		t.Run(mode, func(t *testing.T) {
+			remote := repository(t)
+			key := identity(t)
+			open := func(name string) *branchStore {
+				if mode == "plaintext" {
+					return plainStore(name)
+				}
+				return store(key, name)
+			}
+			const name = "state/demo"
+			const ref = "refs/heads/" + name
+			head := func(fullName string) string {
+				return runCommand(t, remote, "git", "show-ref", "--verify", "--hash", fullName)
+			}
+			// Both names match ls-remote's pattern. The first also matches
+			// Git's branch shorthand when it resolves a push destination.
+			other := open(ref)
+			id := acquire(t, other)
+			update(t, other, "other state", false)
+			release(t, other, id, false)
+			otherTip := head("refs/heads/" + ref)
+			runCommand(t, remote, "git", "update-ref", "refs/heads/team/"+ref, otherTip)
+
+			s := open(name)
+			read(t, s, "")
+			s.client.requireExisting = true
+			var lock ss.LockResponse
+			s.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &lock)
+			check(t, lock.Diagnostics, true)
+			if lock.LockID != "" || !strings.Contains(lock.Diagnostics[0].Detail(), "required Git state branch") {
+				t.Fatal("expected a missing branch")
+			}
+
+			s.client.requireExisting = false
+			id = acquire(t, s)
+			update(t, s, "new state", false)
+			read(t, s, "new state")
+			release(t, s, id, false)
+			read(t, open(name), "new state")
+			read(t, other, "other state")
+			if head("refs/heads/"+ref) != otherTip || head("refs/heads/team/"+ref) != otherTip {
+				t.Fatal("a suffix match moved with the state branch")
+			}
+		})
+	}
+}
+
+func TestBranchDisappearsBeforeFetch(t *testing.T) {
+	remote := repository(t)
+	const ref = "refs/heads/state/demo"
+	other := plainStore(ref)
+	id := acquire(t, other)
+	update(t, other, "different state", false)
+	release(t, other, id, false)
+	s := plainStore("state/demo")
+	id = acquire(t, s)
+	release(t, s, id, false)
+
+	// Delete only the exact branch between discovery and fetch. Git can
+	// still resolve the request to refs/heads/refs/heads/state/demo.
+	wrapGit(t, `if [ "$1" = fetch ]; then
+  "$REAL_GIT" -C "$TEST_REMOTE" update-ref -d refs/heads/state/demo
+fi`)
+	var r ss.ReadResponse
+	s.Read(t.Context(), ss.ReadRequest{StateID: "default"}, &r)
+	check(t, r.Diagnostics, true)
+	if len(r.StateBytes) != 0 {
+		t.Fatal("read another branch after the requested branch disappeared")
+	}
+	if got := runCommand(t, remote, "git", "for-each-ref", "--format=%(refname)"); got != "refs/heads/"+ref {
+		t.Fatal("expected only the nested branch to remain")
+	}
+}
+
+func TestExactBranchLease(t *testing.T) {
+	remote := repository(t)
+	const ref = "refs/heads/state/demo"
+	s := plainStore("state/demo")
+	acquire(t, s)
+	previous := s.client.heldTip
+	update(t, s, "checkpoint", false)
+	current := s.client.heldTip
+	runCommand(t, remote, "git", "update-ref", "refs/heads/"+ref, current)
+
+	// Move the target back after the client's final read. A plain
+	// fast-forward would succeed, and the other branch still has the
+	// expected commit. Only the lease on the exact target should count.
+	t.Setenv("PREVIOUS_TIP", previous)
+	wrapGit(t, `if [ "$1" = push ]; then
+  "$REAL_GIT" -C "$TEST_REMOTE" update-ref refs/heads/state/demo "$PREVIOUS_TIP"
+fi`)
+	update(t, s, "stale write", true)
+	for name, want := range map[string]string{ref: previous, "refs/heads/" + ref: current} {
+		if got := runCommand(t, remote, "git", "show-ref", "--verify", "--hash", name); got != want {
+			t.Fatalf("unexpected update to %s", name)
+		}
+	}
+}
+
 func TestBranchEncryptionMismatch(t *testing.T) {
 	dir := repository(t)
 	key := identity(t)
@@ -412,6 +534,22 @@ func TestLockedReadRequiresCurrentTip(t *testing.T) {
 	}
 }
 
+func wrapGit(t *testing.T, script string) {
+	t.Helper()
+	executable, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("REAL_GIT", executable)
+	writeFile(t, filepath.Join(dir, "git"), `#!/bin/sh
+set -eu
+`+script+`
+exec "$REAL_GIT" "$@"
+`, 0700)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // A transport error may arrive after receive-pack has updated the branch.
 // Lose the response to an actual push, then exercise both readback outcomes.
 func TestLostPushAcknowledgement(t *testing.T) {
@@ -419,26 +557,16 @@ func TestLostPushAcknowledgement(t *testing.T) {
 	key := identity(t)
 	s := store(key, "state/recovery")
 	id := acquire(t, s)
-	executable, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	t.Setenv("REAL_GIT", executable)
-	t.Setenv("PUSH_LOG", filepath.Join(dir, "pushes"))
-	writeFile(t, filepath.Join(dir, "git"), `#!/bin/sh
-set -eu
-if [ "$1" = push ]; then
+	runCommand(t, remote, "git", "update-ref", "refs/heads/team/"+s.client.ref, s.client.heldTip)
+	t.Setenv("PUSH_LOG", filepath.Join(t.TempDir(), "pushes"))
+	wrapGit(t, `if [ "$1" = push ]; then
   "$REAL_GIT" "$@"
   echo pushed >> "$PUSH_LOG"
   exit 1
 fi
 if [ "$1" = ls-remote ] && [ -e "$PUSH_LOG" ] && [ "${OFFLINE-}" = yes ]; then
   exit 1
-fi
-exec "$REAL_GIT" "$@"
-`, 0700)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+fi`)
 	update(t, s, "confirmed", false)
 	read(t, s, "confirmed")
 	log := os.Getenv("PUSH_LOG")
