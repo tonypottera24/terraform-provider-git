@@ -7,8 +7,8 @@ page_title: "Terraform CLI support"
 Use Terraform `1.17.0-alpha20260827` with
 `TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`. These results cover the Linux amd64
 [0.1.0-alpha.5 package](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.5)
-and a source build with the same provider implementation. Both used the
-`default` workspace, disposable Git repositories and `terraform_data`.
+and local source builds. The tests used the `default` workspace,
+disposable Git repositories and `terraform_data`.
 Each result applies to **both** default age encryption and `encrypt = false`.
 
 **Keep locking enabled.** A write with `-lock=false` can leave real resources
@@ -34,11 +34,61 @@ drills.
 | `state migrate` from local or another Git branch into new Git state | Blocked | The CLI attempts a write without acquiring the destination lock. The provider rejects it. The source stays intact and the destination branch is absent. [Issue #17](https://github.com/tonypottera24/terraform-provider-git/issues/17) |
 | `state migrate -upgrade` | Limited | Reusing an identical snapshot on the same branch succeeds. Copying into a new Git branch hits the same lock failure. |
 
-In a separate upgrade drill, switching from `0.1.0-alpha.5` to the local
-`0.1.0-dev` build on the same branch preserved the pulled state and produced
-a no-change plan. This used separate source and destination dependency lock
-files. No state write was needed. This does not verify a format change.
 For a one-time S3 copy, see [Import state from S3](import-s3.md).
+
+### Upgrade from alpha.5 on the same branch
+
+The alpha.6 candidate preserved the snapshot, lineage, serial and Git tip
+when upgrading an existing branch in both modes. The next plan reported
+no changes. This check used the published alpha.5 Linux amd64 ZIP and a
+local build of alpha.6.
+
+Pause all writers. Record the remote tip and protect the output of
+`terraform state pull` as plaintext. Keep the same SSH remote, branch,
+encryption mode and recipients throughout the upgrade.
+
+1. Save a copy of your existing `.terraform.lock.hcl`. Leave the original
+   in place. In an empty directory such as `../alpha6`, create `main.tf`
+   with only the [alpha.6 provider requirement](../index.md#install-the-provider).
+   Run `terraform init` there and review the new dependency lock file.
+2. Return to the original root and change the Git provider version pin
+   to `0.1.0-alpha.6`. Add `from.tfmigrate.hcl` describing the existing
+   alpha.5 store. This example uses the default remote and encryption.
+   Match your actual settings, including `encrypt = false` for a plaintext
+   branch.
+
+   ```hcl
+   state_store_provider {
+     git = {
+       source  = "tonypottera24/git"
+       version = "0.1.0-alpha.5"
+     }
+   }
+   from {
+     state_store "git_branch" {
+       provider "git" {}
+       branch = "state/demo"
+     }
+   }
+   ```
+
+3. From the original root, supply the old and new dependency lock files.
+   Adjust the destination path if you chose another directory.
+
+   ```sh
+   terraform state migrate -upgrade -input=false \
+     -source-provider-lock-file=.terraform.lock.hcl \
+     -destination-provider-lock-file=../alpha6/.terraform.lock.hcl
+   ```
+
+4. Verify that the tip is unchanged and the resulting lock file selects
+   alpha.6. Remove `from.tfmigrate.hcl` and run `terraform init`. Review
+   the lock file against your saved copy, including any other providers.
+   Compare `terraform state pull` with the original snapshot and run
+   `terraform plan -detailed-exitcode`. In an unchanged environment,
+   expect exit code 0. The plan adds lock and unlock commits.
+   Investigate any unexpected difference before resuming writers.
+   Commit the reviewed version pin and dependency lock file together.
 
 ## Plans and resource changes
 

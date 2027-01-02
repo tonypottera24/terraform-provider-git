@@ -27,6 +27,9 @@ Git branch. Routine state operations use Git over SSH.
 
 ## Install the provider
 
+If you already use alpha.5, follow the [same-branch upgrade steps](guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch).
+Keep the existing branch and encryption settings.
+
 In a private Git checkout, configure a writable SSH remote named `origin`.
 Check the host key and configure your Git author and committer. For an existing
 alpha.1 branch, follow the [migration guide](guides/keys.md) before running Terraform
@@ -39,7 +42,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.5"
+      version = "0.1.0-alpha.6"
     }
   }
 }
@@ -52,7 +55,7 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.5/linux_amd64/terraform-provider-git_v0.1.0-alpha.5
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.6/linux_amd64/terraform-provider-git_v0.1.0-alpha.6
 git config --get user.email
 ```
 
@@ -138,6 +141,12 @@ Keep locking enabled. A lock and each state update add commits, including
 during plans. Both modes expose lock metadata and Git history. Encrypted
 branches also expose the public recipient list. Protect the branch against
 deletion and history rewrites, and restrict write access to trusted operators.
+
+Starting with alpha.6, the client reuses temporary Git objects while
+holding a lock. It checks the remote branch before each reuse. Allow
+local disk space for the checkpoints created during a run. With
+`encrypt = false`, temporary Git objects also contain plaintext state.
+A forced process termination can leave these files behind.
 
 If an operation stops while holding the lock, confirm that it has exited
 before using `terraform force-unlock LOCK_ID`. See the

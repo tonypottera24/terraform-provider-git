@@ -93,6 +93,9 @@ installation, use the [pinned alpha example](docs/index.md) and set
 version. The [branch_ref function](docs/functions/branch_ref.md) returns the
 full reference for a short branch name.
 
+To upgrade from alpha.5, use the [same-branch procedure](docs/guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch).
+The state format and encryption settings stay the same.
+
 The local example below uses the development version. Keep its filesystem
 mirror separate from Registry installations.
 
@@ -164,7 +167,7 @@ reproduction procedure.
   With `encrypt = false`, Git stores `terraform.tfstate.empty` until the
   first write replaces it with `terraform.tfstate`. The temporary bare
   repository on disk also contains the plaintext Git objects.
-- In the source build, a client keeps its private temporary repository
+- Starting with alpha.6, a client keeps its private temporary repository
   while it holds the lock. Each operation checks the remote tip before
   reusing local objects. Allow temporary disk space for all checkpoints
   made under the lock. The provider removes the repository on unlock,
@@ -243,7 +246,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.5
+tag=v0.1.0-alpha.6
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"
@@ -260,6 +263,20 @@ For initial [Registry publication](https://developer.hashicorp.com/terraform/reg
 add the public key under the publisher's namespace and select the repository.
 Verify that a clean checkout installs the exact signed version without a
 filesystem mirror. Later releases use the Registry webhook.
+
+### Verify Registry publication
+
+Check the [version list](https://registry.terraform.io/v1/providers/tonypottera24/git/versions)
+and the new version's documentation. Compare all six platform checksums
+from the Registry download metadata with the signed release. Test a clean
+install with the exact version pin and verify the signing key.
+
+If a version is missing, check the GitHub tag, release assets and signature
+first. Record any delivery error in the HCP version history before a
+resync. Use **Resync provider** only if the preview adds the intended tag
+at the reviewed commit with no other changes. Then repeat the checks.
+See [issue #11](https://github.com/tonypottera24/terraform-provider-git/issues/11)
+for previous publication checks.
 
 ## License
 
