@@ -256,12 +256,15 @@ check passes only when all six jobs succeed.
 | macOS amd64 and arm64 | Keychain | Native key enrollment and encrypted Git state |
 | Windows amd64 and arm64 | Credential Manager | Native key enrollment and encrypted Git state |
 
-On Linux amd64, `TestTerraformS3Import` uses Terraform's S3 backend to create
-versioned state and a native lock in Moto. It checks
-that `import-s3` rejects stale versions and active locks, leaves S3 history
-unchanged, and preserves the exact snapshot in both Git storage modes.
-A fresh checkout must produce a plan with no changes. The in-process S3
-fixture still tests races and incomplete downloads.
+On Linux amd64, `TestTerraformS3Import` uses Terraform's S3 backend with
+Moto. It checks that `import-s3` rejects stale versions and active locks.
+In both Git storage modes, the test verifies the exact imported snapshot
+and a clean plan with `require_existing = true`, then applies an in-place
+change. A second checkout must see the new value, the original lineage
+and resource ID, a higher serial and a clean plan. The test also checks
+that Git retains the import commit and releases the lock, while the S3
+state, version ID and full version and lock history stay unchanged.
+The in-process S3 fixture tests races and incomplete downloads.
 
 The Linux import, keyring and OpenSSH tests use disposable Git repositories
 and start OpenSSH on loopback with temporary keys. They need no cloud

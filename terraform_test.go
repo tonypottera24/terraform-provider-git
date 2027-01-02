@@ -134,8 +134,7 @@ output "state_ref" {
 	if !strings.Contains(diagnosis, runCommand(t, empty, "git", "rev-parse", "state/demo")) {
 		t.Fatal("doctor did not identify the imported commit")
 	}
-	guarded := bytes.Replace(config, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
-    require_existing = true`), 1)
+	guarded := requireExistingConfig(config)
 	imported := checkout(t, guarded, publicKeys)
 	if got := runCommand(t, imported, "terraform", "state", "pull"); got != source {
 		t.Fatal("import changed the state snapshot or its metadata")
@@ -181,6 +180,11 @@ output "state_ref" {
 			t.Fatal("expected a plaintext diagnosis without state content")
 		}
 	})
+}
+
+func requireExistingConfig(hcl []byte) []byte {
+	return bytes.Replace(hcl, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
+    require_existing = true`), 1)
 }
 
 func plaintextConfig(hcl []byte) []byte {
