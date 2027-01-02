@@ -125,7 +125,7 @@ jobs:
       - name: Check Terraform formatting
         if: runner.os == 'Linux'
         run: terraform fmt -check -recursive examples
-      - uses: tonypottera24/github-actions/actions/check-go-quality@9137f2cc7bac54e3c4622da86eed8adbc09bef0c
+      - uses: tonypottera24/github-actions/actions/check-go-quality@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
         if: runner.os == 'Linux'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event_name == 'workflow_dispatch'
@@ -147,13 +147,19 @@ jobs:
           # Each test starts its own session without desktop login integration.
           sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring
       - name: Test Git transactions and Terraform CLI
+        id: go-tests
         if: runner.os == 'Linux'
-        uses: tonypottera24/github-actions/actions/run-go-coverage@9137f2cc7bac54e3c4622da86eed8adbc09bef0c
+        uses: tonypottera24/github-actions/actions/run-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
         env:
           TF_ACC: "1"
           TF_ACC_MOTO_PORT: ${{ job.services.moto.ports['5000'] }}
         with:
           race: 'true'
+      - name: Report Go coverage
+        if: runner.os == 'Linux'
+        uses: tonypottera24/github-actions/actions/report-go-coverage@e1e11ad0bcfe0123c44c9e49324a0860d50f99df
+        with:
+          profile: ${{ steps.go-tests.outputs.profile }}
           minimum: '85'
       - name: Test native desktop keyring and encrypted Git state
         if: runner.os != 'Linux'
