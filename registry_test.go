@@ -108,17 +108,8 @@ func TestRegistryPublication(t *testing.T) {
 	dir := t.TempDir()
 	t.Logf("%s at %s, checked %s", tag, runCommand(t, ".", "git", "rev-parse", "--verify", ref+"^{commit}"), time.Now().UTC().Format(time.RFC3339))
 
-	var listErr error
-	t.Run("version_list", func(t *testing.T) {
-		var index registryIndex
-		publicGET(t, registryAPI+"/versions").decode(t, &index)
-		listErr = index.check(version)
-		if listErr != nil {
-			t.Fatalf("%s: %v", tag, listErr)
-		}
-	})
-	t.Run("documentation", func(t *testing.T) {
-		checkRegistryDocs(t, ref, version, errors.Is(listErr, errVersionAbsent))
+	checkRegistryVersions(t, version, func(t *testing.T, page registryPage) {
+		checkRegistryDocs(t, ref, page)
 	})
 
 	var release publishedRelease
@@ -296,22 +287,40 @@ func taggedFile(t *testing.T, ref, path string) []byte {
 	return out
 }
 
-func checkRegistryDocs(t *testing.T, ref, version string, absentFromList bool) {
-	var page struct {
-		Version, Tag, Source string
-		Docs                 []struct{ ID, Path string }
-	}
-	res := publicGET(t, registryAPI+"/"+version)
-	if absentFromList && res.status == http.StatusNotFound {
-		t.Logf("v%s is absent from both the version list and the exact version endpoint", version)
-	}
-	res.decode(t, &page)
-	if page.Version != version || page.Tag != "v"+version || page.Source != releaseRepo {
-		t.Fatal("Registry version, tag or source repository differs")
-	}
-	if absentFromList {
-		t.Logf("v%s is available at the exact version endpoint but absent from the list (possible listing delay)", version)
-	}
+type registryPage struct {
+	Version, Tag, Source string
+	Docs                 []struct{ ID, Path string }
+}
+
+func checkRegistryVersions(t *testing.T, version string, checkDocs func(*testing.T, registryPage)) {
+	var listErr error
+	t.Run("version_list", func(t *testing.T) {
+		var index registryIndex
+		publicGET(t, registryAPI+"/versions").decode(t, &index)
+		listErr = index.check(version)
+		if listErr != nil {
+			t.Fatalf("v%s: %v", version, listErr)
+		}
+	})
+	t.Run("documentation", func(t *testing.T) {
+		absent := errors.Is(listErr, errVersionAbsent)
+		res := publicGET(t, registryAPI+"/"+version)
+		if absent && res.status == http.StatusNotFound {
+			t.Logf("v%s is absent from both the version list and the exact version endpoint", version)
+		}
+		var page registryPage
+		res.decode(t, &page)
+		if page.Version != version || page.Tag != "v"+version || page.Source != releaseRepo {
+			t.Fatal("Registry version, tag or source repository differs")
+		}
+		if absent {
+			t.Logf("v%s is available at the exact version endpoint but absent from the list (possible listing delay)", version)
+		}
+		checkDocs(t, page)
+	})
+}
+
+func checkRegistryDocs(t *testing.T, ref string, page registryPage) {
 	paths := strings.Split(runCommand(t, ".", "git", "ls-tree", "-r", "--name-only", ref, "--", "docs"), "\n")
 	if !slices.Contains(paths, "docs/index.md") {
 		t.Fatal("missing tagged provider overview")
