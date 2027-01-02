@@ -36,24 +36,30 @@ drills.
 
 For a one-time S3 copy, see [Import state from S3](import-s3.md).
 
-### Upgrade from alpha.5 on the same branch
+### Upgrade from alpha.6 on the same branch
 
-The alpha.6 candidate preserved the snapshot, lineage, serial and Git tip
-when upgrading an existing branch in both modes. The next plan reported
-no changes. This check used the published alpha.5 Linux amd64 ZIP and a
-local build of alpha.6.
+[Check your branch name](provider-support.md#check-branch-names-before-upgrading)
+before changing the version. Alpha.7 rejects names starting with `refs/`.
+Removing the prefix can select a different state. If you still use alpha.5,
+follow the [alpha.6 guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.6/docs/guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch)
+first.
+
+The upgrade check used the signed alpha.6 Linux amd64 package and a local
+alpha.7 build. In both modes the Git tip and state bytes stayed unchanged
+through the upgrade. The next plan reported no changes. A subsequent
+update advanced the serial and preserved the lineage and resource ID.
 
 Pause all writers. Record the remote tip and protect the output of
 `terraform state pull` as plaintext. Keep the same SSH remote, branch,
 encryption mode and recipients throughout the upgrade.
 
 1. Save a copy of your existing `.terraform.lock.hcl`. Leave the original
-   in place. In an empty directory such as `../alpha6`, create `main.tf`
-   with only the [alpha.6 provider requirement](../index.md#install-the-provider).
+   in place. In an empty directory such as `../alpha7`, create `main.tf`
+   with only the [alpha.7 provider requirement](../index.md#install-the-provider).
    Run `terraform init` there and review the new dependency lock file.
 2. Return to the original root and change the Git provider version pin
-   to `0.1.0-alpha.6`. Add `from.tfmigrate.hcl` describing the existing
-   alpha.5 store. This example uses the default remote and encryption.
+   to `0.1.0-alpha.7`. Add `from.tfmigrate.hcl` describing the existing
+   alpha.6 store. This example uses the default remote and encryption.
    Match your actual settings, including `encrypt = false` for a plaintext
    branch.
 
@@ -61,7 +67,7 @@ encryption mode and recipients throughout the upgrade.
    state_store_provider {
      git = {
        source  = "tonypottera24/git"
-       version = "0.1.0-alpha.5"
+       version = "0.1.0-alpha.6"
      }
    }
    from {
@@ -78,11 +84,11 @@ encryption mode and recipients throughout the upgrade.
    ```sh
    terraform state migrate -upgrade -input=false \
      -source-provider-lock-file=.terraform.lock.hcl \
-     -destination-provider-lock-file=../alpha6/.terraform.lock.hcl
+     -destination-provider-lock-file=../alpha7/.terraform.lock.hcl
    ```
 
 4. Verify that the tip is unchanged and the resulting lock file selects
-   alpha.6. Remove `from.tfmigrate.hcl` and run `terraform init`. Review
+   alpha.7. Remove `from.tfmigrate.hcl` and run `terraform init`. Review
    the lock file against your saved copy, including any other providers.
    Compare `terraform state pull` with the original snapshot and run
    `terraform plan -detailed-exitcode`. In an unchanged environment,

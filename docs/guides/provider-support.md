@@ -4,7 +4,7 @@ page_title: "Git provider capabilities"
 
 # Git provider capabilities
 
-The [alpha.6 release](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.6)
+The [alpha.7 release](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.7)
 provides the `git_branch` state store, the
 [`branch_ref` function](../functions/branch_ref.md) and management
 commands in the provider executable. It has no managed resources or data
@@ -15,14 +15,15 @@ sources. See [Terraform CLI support](cli-support.md) for individual commands.
 Use the short name `state/demo` in HCL and with `-branch`. Use the
 function result `refs/heads/state/demo` only where a full Git ref is required.
 **Stop if a plan proposes to recreate resources you already manage.**
-Confirm the remote, branch and saved snapshot before applying. Check for
-these three cases in alpha.6.
+Confirm the remote, branch and saved snapshot before applying.
 
-| Input or condition | Observed result | Tracking |
+These cases show how alpha.7 handles settings that could cause problems in alpha.6.
+
+| Input or condition | Alpha.6 | Alpha.7 |
 | --- | --- | --- |
-| Both `state/demo` and `team/refs/heads/state/demo` exist | Looking up `state/demo` fails with `unexpected Git reference advertisement`. | [Lookup defect #27](https://github.com/tonypottera24/terraform-provider-git/issues/27) |
-| `branch = "refs/heads/state/demo"` | A plan can create a second branch at `refs/heads/refs/heads/state/demo`. | [Input contract #28](https://github.com/tonypottera24/terraform-provider-git/issues/28) |
-| Change the branch to `state/../main` after initialization | `terraform validate` passed. The provider rejected the invalid name during `init -reconfigure`. | [Early validation #29](https://github.com/tonypottera24/terraform-provider-git/issues/29) |
+| Both `state/demo` and `team/refs/heads/state/demo` exist | Lookup of `state/demo` can fail. | Selects only `refs/heads/state/demo`. |
+| `branch = "refs/heads/state/demo"` | A plan can create `refs/heads/refs/heads/state/demo`. | Rejects the full ref before remote access. |
+| `branch = "state/../main"` | Initialization rejects the value. | The provider also rejects the value during state store validation when the CLI requests it. |
 
 For a lookup error on `origin`, inspect the full names returned by
 `git ls-remote --refs origin refs/heads/state/demo`. Git can return
@@ -36,8 +37,7 @@ store validation](https://github.com/tonypottera24/terraform-provider-git/issues
 It passed after the branch changed to `state/../main` or the remote changed
 to an empty string. Check the settings during initialization before planning.
 
-In alpha.6, the provider catches these errors during initialization. The
-development build also checks known values when Terraform calls
+Alpha.7 checks known values when Terraform calls
 `ValidateStateStoreConfig`. It uses local `git check-ref-format` for branch
 syntax and rejects an empty or dash-prefixed remote name. This check needs
 no checkout, network access or keys. The provider defers checks for any
@@ -50,7 +50,7 @@ This can [report the same input error twice](https://github.com/tonypottera24/te
 
 ## Check branch names before upgrading
 
-The development build reserves the leading `refs/` prefix. Use short
+Alpha.7 reserves the leading `refs/` prefix. Use short
 names such as `state/demo` in `git_branch`, `branch_ref` and the `-branch`
 flag for `doctor`, `import-s3`, `rekey` and `migrate`. Each rejects full
 refs before contacting the remote. Neither `require_existing` nor the
@@ -105,7 +105,7 @@ can skip the destination lock. A [first push](https://github.com/tonypottera24/t
 can change lineage and reset the serial. Retest with a released CLI and
 compatible provider before relying on these paths.
 
-Two other limits have no confirmed upstream commitment.
+Plan recovery before editing state.
 [`state push`](https://github.com/tonypottera24/terraform-provider-git/issues/9)
 cannot require a specific Git commit when restoring a snapshot.
 State edits can succeed without a [local backup](https://github.com/tonypottera24/terraform-provider-git/issues/18).

@@ -28,8 +28,9 @@ Git branch. Routine state operations use Git over SSH.
 
 ## Install the provider
 
-If you already use alpha.5, follow the [same-branch upgrade steps](guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch).
-Keep the existing branch and encryption settings.
+If you use alpha.6, [check your branch name](guides/provider-support.md#check-branch-names-before-upgrading)
+before you [upgrade on the same branch](guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
+Keep the existing remote, encryption mode and recipients.
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
 Check the host key and configure your Git author and committer. For an existing
@@ -43,7 +44,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.6"
+      version = "0.1.0-alpha.7"
     }
   }
 }
@@ -56,7 +57,7 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.6/linux_amd64/terraform-provider-git_v0.1.0-alpha.6
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.7/linux_amd64/terraform-provider-git_v0.1.0-alpha.7
 git config --get user.email
 ```
 
@@ -127,7 +128,7 @@ terraform state list
 * `branch` (required, string) is a short branch name such as `state/demo`.
   Use one dedicated branch per root module. Only the `default` workspace is
   supported. Names starting with `refs/` can select a different branch in
-  alpha.6. The development build [rejects these names](guides/provider-support.md#check-branch-names-before-upgrading).
+  alpha.6. Alpha.7 [rejects these names](guides/provider-support.md#check-branch-names-before-upgrading).
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Omit it to use the default. An explicit name cannot be empty
   or start with a dash. Its fetch and push URLs must be identical and use SSH.
