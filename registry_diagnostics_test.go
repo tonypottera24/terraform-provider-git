@@ -3,7 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -51,5 +54,81 @@ func TestRegistryCacheSummary(t *testing.T) {
 	}
 	if strings.Contains(cacheSummary(h), "fixture-secret") {
 		t.Fatal("untrusted header value in cache summary")
+	}
+}
+
+type registryResponses struct {
+	index, page string
+	status      int
+}
+
+func (r registryResponses) RoundTrip(req *http.Request) (*http.Response, error) {
+	status, body := r.status, r.page
+	switch req.URL.String() {
+	case registryAPI + "/versions":
+		status, body = http.StatusOK, r.index
+	case registryAPI + "/test":
+	default:
+		return nil, errors.New("unexpected request")
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Set-Cookie": {"fixture-secret"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+func TestRegistryVersionDiagnostics(t *testing.T) {
+	const missing = `{"versions":[]}`
+	const match = `{"version":"test","tag":"vtest","source":"` + releaseRepo + `"}`
+	const delay = "possible listing delay"
+	const both = "absent from both"
+	const mismatch = "version, tag or source repository differs"
+	for _, tc := range []struct {
+		name, index         string
+		status              int
+		page, first, detail string
+	}{
+		{"delay", missing, 200, match, "no entry", delay},
+		{"missing", missing, 404, "fixture-secret", "no entry", both},
+		{"unavailable", missing, 503, "fixture-secret", "no entry", "got 503"},
+		{"malformed", missing, 200, "fixture-secret", "no entry", "invalid Registry response"},
+		{"version", missing, 200, strings.Replace(match, `"test"`, `"other"`, 1), "no entry", mismatch},
+		{"tag", missing, 200, strings.Replace(match, "vtest", "vother", 1), "no entry", mismatch},
+		{"source", missing, 200, strings.Replace(match, releaseRepo, "fixture-secret", 1), "no entry", mismatch},
+		{"invalid_index", `{}`, 200, match, "versions array", "checked documentation"},
+		{"incomplete", `{"versions":[{"version":"test","platforms":[]}]}`, 200, match, "missing platforms", "checked documentation"},
+	} {
+		// Run the real failing subtests in a child so we can check their exit
+		// status and diagnostics without modifying the live HTTP client.
+		if selected := os.Getenv("TEST_REGISTRY_RESPONSES"); selected != "" {
+			if selected != tc.name {
+				continue
+			}
+			http.DefaultClient = &http.Client{Transport: registryResponses{tc.index, tc.page, tc.status}}
+			checkRegistryVersions(t, "test", func(t *testing.T, _ registryPage) {
+				t.Log("checked documentation")
+			})
+			return
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRegistryVersionDiagnostics$", "-test.v")
+			cmd.Env = append(os.Environ(), "TEST_REGISTRY_RESPONSES="+tc.name)
+			output, err := cmd.CombinedOutput()
+			log := string(output)
+			if strings.Contains(log, "fixture-secret") {
+				t.Fatal("untrusted response in diagnostics")
+			}
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(log, "FAIL: TestRegistryVersionDiagnostics/version_list") {
+				t.Fatalf("lost version list failure (%v): %s", err, log)
+			}
+			if !strings.Contains(log, tc.first) || !strings.Contains(log, tc.detail) ||
+				strings.Contains(log, delay) != (tc.detail == delay) || strings.Contains(log, both) != (tc.detail == both) {
+				t.Fatalf("unexpected diagnosis: %s", log)
+			}
+			if strings.Count(log, "GET "+registryAPI+"/versions ") != 1 || strings.Count(log, "GET "+registryAPI+"/test ") != 1 {
+				t.Fatalf("expected one request per endpoint: %s", log)
+			}
+		})
 	}
 }

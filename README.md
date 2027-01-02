@@ -247,6 +247,12 @@ CI requires at least 85% statement coverage. The total includes the in-process
 Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
+The [query test](query_test.go) uses Go to download the Terraform source
+module at the version in [`.terraform-version`](.terraform-version) and
+build its test provider in a temporary filesystem mirror. The first run
+needs access to the Go module proxy and the fixture's dependencies.
+The query uses synthetic data and needs no cloud account.
+
 The [Test workflow](.github/workflows/test.yml) runs the
 [native tests](.github/workflows/platforms.yml) on all six release platforms.
 Pull requests and pushes to `main` build the provider from source. Release
