@@ -45,6 +45,10 @@ func TestPreviousAlpha(t *testing.T) {
 
 func TestProviderUpgrade(t *testing.T) {
 	from := os.Getenv("TF_ACC_UPGRADE_FROM")
+	direct := os.Getenv("TF_ACC_UPGRADE_DIRECT")
+	if direct != "" && (direct != "1" || from == "") {
+		t.Fatal("direct upgrades require TF_ACC_UPGRADE_DIRECT=1 and TF_ACC_UPGRADE_FROM")
+	}
 	if from == "" {
 		t.Skip("set TF_ACC_UPGRADE_FROM to a published provider tag or previous")
 	}
@@ -71,25 +75,70 @@ func TestProviderUpgrade(t *testing.T) {
 		t.Fatal("upgrade requires an earlier published alpha")
 	}
 	t.Logf("upgrading %s to %s on linux_amd64", from, pin)
-	// The temporary mirror must supply both versions, even on a developer machine.
-	t.Setenv("TF_PLUGIN_CACHE_DIR", "")
-	mirror, gitDir := terraformMirror(t)
-	// Let Terraform authenticate the locked random package once for both modes.
-	runCommand(t, upgradeFixture, "terraform", "providers", "mirror", "-platform=linux_amd64", mirror)
-	next, _ := installProvider(t, gitDir)
-	signedRelease(t, from).download(t, "linux_amd64", gitDir)
 	oldPin := strings.TrimPrefix(from, "v")
-	old := exampleConfig(t, oldPin)
+	old := upgradeProvider{version: oldPin, config: exampleConfig(t, oldPin)}
+	next := upgradeProvider{version: pin}
+	if direct == "1" {
+		if target == "" {
+			t.Fatal("direct upgrades require a published TF_ACC_RELEASE")
+		}
+		t.Log("installing both versions directly from the public Registry")
+		useDirectRegistry(t)
+		// Keep the signed reference ZIPs outside Terraform's installation path.
+		archives := t.TempDir()
+		old.signedZIP = signedRelease(t, from).download(t, "linux_amd64", archives)
+		next.signedZIP = signedRelease(t, target).download(t, "linux_amd64", archives)
+		next.config = exampleConfig(t, pin)
+	} else {
+		// Source builds and unsigned candidates are only available in the mirror.
+		t.Setenv("TF_PLUGIN_CACHE_DIR", "")
+		mirror, gitDir := terraformMirror(t)
+		runCommand(t, upgradeFixture, "terraform", "providers", "mirror", "-platform=linux_amd64", mirror)
+		next.config, _ = installProvider(t, gitDir)
+		signedRelease(t, from).download(t, "linux_amd64", gitDir)
+	}
 	t.Setenv("TF_INPUT", "false")
 	t.Run("encrypted", func(t *testing.T) {
 		key := identity(t)
 		t.Setenv(keyEnv, key.String())
-		checkUpgrade(t, oldPin, pin, old, next, recipients(key))
+		checkUpgrade(t, old, next, recipients(key))
 	})
 	t.Run("plaintext", func(t *testing.T) {
 		t.Setenv(keyEnv, "invalid")
-		checkUpgrade(t, oldPin, pin, plaintextConfig(old), plaintextConfig(next), "")
+		checkUpgrade(t, old, next, "")
 	})
+}
+
+func useDirectRegistry(t *testing.T) {
+	t.Helper()
+	// Don't inherit CLI arguments, credentials, provider overrides or a shared data directory.
+	for _, env := range os.Environ() {
+		name, _, _ := strings.Cut(env, "=")
+		if strings.HasPrefix(name, "TF_") {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TF_CLI_CONFIG_FILE", directCLIConfig(t, home))
+	t.Setenv("TF_ENABLE_PLUGGABLE_STATE_STORAGE", "1")
+	t.Setenv("CHECKPOINT_DISABLE", "1")
+}
+
+type upgradeProvider struct {
+	version   string
+	config    []byte
+	signedZIP string // Only direct installs have an independent reference archive.
+}
+
+func (p upgradeProvider) checkInstalled(t *testing.T, dir string) {
+	t.Helper()
+	if p.signedZIP != "" {
+		checkInstalledProvider(t, dir, p.signedZIP, p.version)
+	}
 }
 
 const (
@@ -122,7 +171,7 @@ func readProviderLocks(t *testing.T, dir string) map[string]providerLock {
 	return byAddress
 }
 
-func (root cliRoot) checkUpgradeLocks(t *testing.T, step, gitVersion string, random providerLock) {
+func (root cliRoot) checkUpgradeLocks(t *testing.T, step string, git upgradeProvider, random providerLock) {
 	t.Helper()
 	var info struct {
 		Selections map[string]string `json:"provider_selections"`
@@ -130,9 +179,10 @@ func (root cliRoot) checkUpgradeLocks(t *testing.T, step, gitVersion string, ran
 	if err := json.Unmarshal([]byte(root.run(t, "version -json")), &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.Selections[gitAddress] != gitVersion {
-		t.Fatalf("%s: dependency lock did not select git %s", step, gitVersion)
+	if info.Selections[gitAddress] != git.version {
+		t.Fatalf("%s: dependency lock did not select git %s", step, git.version)
 	}
+	git.checkInstalled(t, string(root))
 	got := readProviderLocks(t, string(root))[randomAddress]
 	if info.Selections[randomAddress] != random.Version || got.Version != random.Version {
 		t.Fatalf("%s: expected random %s, selected %q, locked %q", step, random.Version, info.Selections[randomAddress], got.Version)
@@ -140,30 +190,44 @@ func (root cliRoot) checkUpgradeLocks(t *testing.T, step, gitVersion string, ran
 	if !slices.Equal(got.Hashes, random.Hashes) {
 		t.Fatalf("%s: random checksums changed", step)
 	}
-	t.Logf("%s: git %s, random %s with %d checksums", step, gitVersion, got.Version, len(got.Hashes))
+	t.Logf("%s: git %s, random %s with %d checksums", step, git.version, got.Version, len(got.Hashes))
 }
 
-func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string) {
+func checkUpgrade(t *testing.T, old, next upgradeProvider, public string) {
+	if public == "" {
+		old.config = plaintextConfig(old.config)
+		next.config = plaintextConfig(next.config)
+	}
 	remote := repository(t)
 	tip := func() string { return runCommand(t, remote, "git", "rev-parse", "state/demo") }
-	// Only the working checkouts use random. The migration destination lock
-	// must contain Git alone, as in the documented upgrade procedure.
-	project := func(config []byte) string {
-		t.Helper()
-		dir := writeRoot(t, config, public)
-		if err := os.CopyFS(dir, os.DirFS(upgradeFixture)); err != nil {
-			t.Fatal(err)
-		}
-		cliRoot(dir).run(t, "init -input=false -no-color")
-		return dir
-	}
-	dir := project(old)
-	root := cliRoot(dir)
 	random := readProviderLocks(t, upgradeFixture)[randomAddress]
 	if random.Version == "" || len(random.Hashes) == 0 {
 		t.Fatal("expected a locked random provider with checksums")
 	}
-	root.checkUpgradeLocks(t, "initial init", from, random)
+	// Only the working checkouts use random. The migration destination lock
+	// must contain Git alone, as in the documented upgrade procedure.
+	project := func(provider upgradeProvider) string {
+		t.Helper()
+		initial := provider.config
+		if provider.signedZIP != "" {
+			// Noninteractive init needs a trusted lock before enabling the state store.
+			initial = []byte(gitRequirement(provider.version))
+		}
+		dir := writeRoot(t, initial, public)
+		if err := os.CopyFS(dir, os.DirFS(upgradeFixture)); err != nil {
+			t.Fatal(err)
+		}
+		if provider.signedZIP != "" {
+			cliRoot(dir).run(t, "init -backend=false -input=false -no-color")
+			cliRoot(dir).checkUpgradeLocks(t, "prepare dependency lock", provider, random)
+			writeFile(t, filepath.Join(dir, "main.tf"), string(provider.config), 0600)
+		}
+		cliRoot(dir).run(t, "init -input=false -no-color")
+		cliRoot(dir).checkUpgradeLocks(t, "initial init", provider, random)
+		return dir
+	}
+	dir := project(old)
+	root := cliRoot(dir)
 	root.run(t, "apply -auto-approve")
 	before := root.run(t, "state pull")
 	original := decodeSnapshot(t, before)
@@ -183,18 +247,19 @@ func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string
 
 	// Prepare the new dependency lock separately. Keep the original root and
 	// its old lock in place until Terraform performs the same-branch upgrade.
-	candidate := writeRoot(t, next, public)
+	candidate := writeRoot(t, []byte(gitRequirement(next.version)), "")
 	cliRoot(candidate).run(t, "init -backend=false -input=false")
+	next.checkInstalled(t, candidate)
 	destination := readProviderLocks(t, candidate)
-	if len(destination) != 1 || destination[gitAddress].Version != to {
-		t.Fatalf("expected only git %s in the destination lock", to)
+	if len(destination) != 1 || destination[gitAddress].Version != next.version {
+		t.Fatalf("expected only git %s in the destination lock", next.version)
 	}
-	writeFile(t, filepath.Join(dir, "main.tf"), string(next), 0600)
+	writeFile(t, filepath.Join(dir, "main.tf"), string(next.config), 0600)
 	instructions := filepath.Join(dir, "from.tfmigrate.hcl")
-	writeFile(t, instructions, migrationSource(from, public != ""), 0600)
+	writeFile(t, instructions, migrationSource(old.version, public != ""), 0600)
 	runCommand(t, dir, "terraform", "state", "migrate", "-upgrade", "-input=false", "-no-color",
 		"-source-provider-lock-file=.terraform.lock.hcl", "-destination-provider-lock-file="+filepath.Join(candidate, ".terraform.lock.hcl"))
-	root.checkUpgradeLocks(t, "state migrate -upgrade", to, random)
+	root.checkUpgradeLocks(t, "state migrate -upgrade", next, random)
 	if tip() != start {
 		t.Fatal("state migrate -upgrade changed the Git tip")
 	}
@@ -202,14 +267,14 @@ func checkUpgrade(t *testing.T, from, to string, old, next []byte, public string
 		t.Fatal(err)
 	}
 	root.run(t, "init -input=false")
-	root.checkUpgradeLocks(t, "post-upgrade init", to, random)
+	root.checkUpgradeLocks(t, "post-upgrade init", next, random)
 	if root.run(t, "state pull") != before || tip() != start {
 		t.Fatal("snapshot or Git tip changed after reinitialization")
 	}
 	root.run(t, "plan -detailed-exitcode")
 
 	// A second checkout must observe the lock and then the committed update.
-	changed := bytes.Replace(next, []byte("hello from Git"), []byte("after upgrade"), 1)
+	changed := bytes.Replace(next.config, []byte("hello from Git"), []byte("after upgrade"), 1)
 	peer := cliRoot(project(next))
 	checkLockedPlan(t, remote, dir, string(peer))
 	for _, wd := range []string{dir, string(peer)} {

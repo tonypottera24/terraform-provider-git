@@ -354,9 +354,8 @@ func (p registryPackage) check(platform string, release publishedRelease) error 
 	return errors.New("Registry does not advertise the verified release key")
 }
 
-func checkDirectInstall(t *testing.T, archive, version string) {
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "main.tf"), fmt.Sprintf(`terraform {
+func gitRequirement(version string) string {
+	return fmt.Sprintf(`terraform {
   required_providers {
     git = {
       source = "tonypottera24/git"
@@ -364,9 +363,20 @@ func checkDirectInstall(t *testing.T, archive, version string) {
     }
   }
 }
-`, version), 0600)
+`, version)
+}
+
+func directCLIConfig(t *testing.T, dir string) string {
+	t.Helper()
 	rc := filepath.Join(dir, "terraform.rc")
 	writeFile(t, rc, "provider_installation {\n  direct {}\n}\n", 0600)
+	return rc
+}
+
+func checkDirectInstall(t *testing.T, archive, version string) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "main.tf"), gitRequirement(version), 0600)
+	rc := directCLIConfig(t, dir)
 	init := exec.CommandContext(t.Context(), "terraform", "init", "-backend=false", "-input=false", "-no-color")
 	init.Dir = dir
 	// Exclude CLI arguments, credentials, mirrors, plugin caches and inherited TF_DATA_DIR.
@@ -374,6 +384,11 @@ func checkDirectInstall(t *testing.T, archive, version string) {
 	if err := init.Run(); err != nil {
 		t.Fatalf("clean direct terraform init failed for tonypottera24/git %s: %v", version, err)
 	}
+	checkInstalledProvider(t, dir, archive, version)
+}
+
+func checkInstalledProvider(t *testing.T, dir, archive, version string) {
+	t.Helper()
 	name := "terraform-provider-git_v" + version
 	path := filepath.Join(dir, ".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", version, "linux_amd64", name)
 	installed, err := os.Open(path)
@@ -399,6 +414,6 @@ func checkDirectInstall(t *testing.T, archive, version string) {
 		return h.Sum(nil)
 	}
 	if !bytes.Equal(digest(installed), digest(binary)) {
-		t.Fatal("installed Linux executable differs from the signed archive")
+		t.Fatalf("installed Linux executable for git %s differs from the signed archive", version)
 	}
 }

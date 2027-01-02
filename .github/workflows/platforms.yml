@@ -10,6 +10,9 @@ on:
         description: Earlier alpha tag, previous for automatic selection, or empty for native checks alone
         required: true
         type: string
+      direct_upgrade:
+        description: Install both published versions directly from the Registry during the upgrade
+        type: boolean
       archives:
         description: Same-run artifact ID for the release or verified Registry ZIPs
         required: false
@@ -114,6 +117,7 @@ jobs:
         env:
           TF_ACC: "1"
           TF_ACC_UPGRADE_FROM: ${{ inputs.upgrade_from }}
+          TF_ACC_UPGRADE_DIRECT: ${{ inputs.direct_upgrade && '1' || '' }}
           TF_ACC_RELEASE_LIST: ${{ runner.temp }}/provider-releases
           TF_ACC_MOTO_PORT: ${{ job.services.moto.ports['5000'] }}
         with:
