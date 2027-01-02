@@ -333,12 +333,17 @@ immediately after `state migrate -upgrade` and again after `init`. It needs
 network access to the Terraform Registry and GitHub releases. No cloud
 account is required.
 
-Source CI starts from the highest published alpha on GitHub. Before signing
-a release, CI selects the highest published alpha below the candidate by
-semantic version and installs the candidate ZIP from the build artifact.
-Both runs use a temporary filesystem mirror for the unpublished build.
-Drafts and tags without a release do not qualify. If the previous package
-is missing or fails signature or checksum verification, publication stops.
+Source CI starts from the highest [supported provider version](#publishing-a-provider-release)
+published on GitHub. Before signing a release, CI selects the highest
+version strictly below the candidate in [SemVer order](https://semver.org/#spec-item-11).
+For example, given `v0.1.0-alpha.10`, `v0.1.0-beta.1` and `v0.1.0-beta.2`,
+the first beta upgrades from alpha.10, beta.2 upgrades from beta.1 and
+`v0.1.0` upgrades from beta.2.
+
+Both runs install the unpublished build through a temporary filesystem
+mirror. Drafts and tags without a GitHub release do not qualify. If no
+earlier version qualifies, its package is missing or verification of its
+signature or checksum fails, publication stops.
 
 To test a source build locally, use the pinned Terraform CLI with Git, Go,
 `gpg` and `gpgv` on `PATH`. Choose a published starting tag.
@@ -347,19 +352,25 @@ To test a source build locally, use the pinned Terraform CLI with Git, Go,
 TF_ACC=1 TF_ACC_UPGRADE_FROM=v0.1.0-alpha.7 go test -count=1 -v -run '^TestProviderUpgrade$' .
 ```
 
-## Publishing an alpha
+## Publishing a provider release
+
+Use a full version with a leading `v`. GitHub marks `vX.Y.Z-alpha.N` and
+`vX.Y.Z-beta.N` as prereleases and publishes `vX.Y.Z` as a regular release.
+Use decimal numbers without leading zeros. Other suffixes and build
+metadata are unsupported. The provider version does not change the
+experimental status of pluggable state storage or the required Terraform CLI.
 
 Run the **Test** workflow from the protected `main` branch with an existing
-alpha tag. Both refs must point to the same reviewed commit. For example,
+provider tag. Both refs must point to the same reviewed commit. For example,
 after verifying the merged revision and updating the version in
 [the Registry docs](docs/index.md), run these commands from a clean,
-up-to-date `main` checkout. Use a new version for every release.
+up-to-date `main` checkout. Set `tag` to a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.8
-git tag "$tag"
-git push origin "refs/tags/$tag"
-gh workflow run test.yml --ref main -f tag="$tag"
+go run ./.github/scripts/release-tag "$tag" >/dev/null &&
+  git tag "$tag" &&
+  git push origin "refs/tags/$tag" &&
+  gh workflow run test.yml --ref main -f tag="$tag"
 ```
 
 The workflow builds all six archives once. Each native runner installs its
@@ -368,7 +379,7 @@ After all six jobs pass, the signing job downloads the same artifact by ID
 and verifies the checksums. It uses the `release` environment, which
 must allow only `main`. Its `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` secrets
 must match the [release public key](.github/release-key.asc). Only that
-job can publish a GitHub prerelease. Never replace a published archive.
+job can publish a GitHub release. Never replace a published archive.
 
 For initial [Registry publication](https://developer.hashicorp.com/terraform/registry/providers/publishing),
 add the public key under the publisher's namespace and select the repository.
@@ -379,7 +390,7 @@ events to the Registry.
 ### Verify Registry publication
 
 Run [Verify Registry publication](.github/workflows/verify-registry.yml)
-from `main` with an existing alpha tag. For example, to check alpha.8, run
+from `main` with a published provider tag. For example, to check alpha.8, run
 
 ```sh
 gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.8
@@ -425,7 +436,7 @@ older release may lack a feature it exercises.
 
 To replay a [same-branch upgrade](#test-a-provider-upgrade) between two
 published versions, specify the old tag in `upgrade_from` and the new tag
-in `tag`. Use `-f upgrade_from=previous` to select the preceding alpha automatically.
+in `tag`. Use `-f upgrade_from=previous` to select the preceding release automatically.
 This enables the native tests and runs the upgrade on Linux amd64.
 
 ```sh

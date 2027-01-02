@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing alpha tag on the current main commit
+        description: Existing vX.Y.Z, vX.Y.Z-alpha.N or vX.Y.Z-beta.N tag on the current main commit
         required: true
         type: string
   pull_request:
@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       archives: ${{ steps.archives.outputs.artifact-id }}
+      prerelease: ${{ steps.build.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +36,7 @@ jobs:
           path: ${{ runner.temp }}/goreleaser/*.tar.gz
           key: goreleaser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/package') }}
       - name: Build Registry archives from the tagged main commit
+        id: build
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -79,7 +81,7 @@ jobs:
         run: test "$RESULT" = success
 
   publish:
-    name: Sign and publish alpha
+    name: Sign and publish provider
     needs: [package, provider]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -89,6 +91,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ inputs.tag }}
+      PRERELEASE: ${{ needs.package.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +103,7 @@ jobs:
           path: dist
       - name: Verify the release inputs
         run: |
+          [[ "$PRERELEASE" == true || "$PRERELEASE" == false ]]
           cd dist
           sha256sum --check --strict "terraform-provider-git_${TAG#v}_SHA256SUMS"
       - name: Sign and verify checksums
@@ -107,11 +111,11 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: .github/scripts/sign "dist/terraform-provider-git_${TAG#v}_SHA256SUMS"
-      - name: Publish the signed prerelease
+      - name: Publish the signed release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$TAG" --verify-tag --prerelease --title "$TAG" \
+          gh release create "$TAG" --verify-tag --prerelease="$PRERELEASE" --title "$TAG" \
             --notes "Experimental Git state storage. Requires Terraform $(cat .terraform-version) and TF_ENABLE_PLUGGABLE_STATE_STORAGE=1. See the README before use." \
             dist/*.zip dist/*_manifest.json dist/*_SHA256SUMS dist/*_SHA256SUMS.sig

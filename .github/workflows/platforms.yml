@@ -7,7 +7,7 @@ on:
         required: false
         type: string
       upgrade_from:
-        description: Earlier alpha tag, previous for automatic selection, or empty for native checks alone
+        description: Earlier provider tag, previous for automatic selection, or empty for native checks alone
         required: true
         type: string
       direct_upgrade:

@@ -2,7 +2,7 @@
 # Use a committed checksum for the tool that builds distributable binaries.
 set -euo pipefail
 tag=${1:?supply a release tag}
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+prerelease=$(go run ./.github/scripts/release-tag "$tag")
 [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
 
@@ -31,3 +31,6 @@ for platform in {darwin,linux,windows}_{amd64,arm64}; do
 done
 # Ensure the checksum covers exactly the assets handed to the signing job.
 diff -u <(printf '%s\n' *.zip *_manifest.json | sort) <(awk '{print $2}' "${prefix}_SHA256SUMS" | sort)
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'prerelease=%s\n' "$prerelease" >> "$GITHUB_OUTPUT"
+fi

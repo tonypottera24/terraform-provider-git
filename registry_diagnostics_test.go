@@ -57,6 +57,8 @@ func TestRegistryCacheSummary(t *testing.T) {
 	}
 }
 
+const registryFixtureVersion = "0.1.0-beta.1"
+
 type registryResponses struct {
 	index, page string
 	status      int
@@ -67,7 +69,7 @@ func (r registryResponses) RoundTrip(req *http.Request) (*http.Response, error) 
 	switch req.URL.String() {
 	case registryAPI + "/versions":
 		status, body = http.StatusOK, r.index
-	case registryAPI + "/test":
+	case registryAPI + "/" + registryFixtureVersion:
 	default:
 		return nil, errors.New("unexpected request")
 	}
@@ -79,8 +81,9 @@ func (r registryResponses) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestRegistryVersionDiagnostics(t *testing.T) {
-	const missing = `{"versions":[]}`
-	const match = `{"version":"test","tag":"vtest","source":"` + releaseRepo + `"}`
+	// A stable release with the same core version cannot stand in for the requested beta.
+	const missing = `{"versions":[{"version":"0.1.0"}]}`
+	const match = `{"version":"0.1.0-beta.1","tag":"v0.1.0-beta.1","source":"` + releaseRepo + `"}`
 	const delay = "possible listing delay"
 	const both = "absent from both"
 	const mismatch = "version, tag or source repository differs"
@@ -93,11 +96,11 @@ func TestRegistryVersionDiagnostics(t *testing.T) {
 		{"missing", missing, 404, "fixture-secret", "no entry", both},
 		{"unavailable", missing, 503, "fixture-secret", "no entry", "got 503"},
 		{"malformed", missing, 200, "fixture-secret", "no entry", "invalid Registry response"},
-		{"version", missing, 200, strings.Replace(match, `"test"`, `"other"`, 1), "no entry", mismatch},
-		{"tag", missing, 200, strings.Replace(match, "vtest", "vother", 1), "no entry", mismatch},
+		{"version", missing, 200, strings.Replace(match, registryFixtureVersion, "0.1.0", 1), "no entry", mismatch},
+		{"tag", missing, 200, strings.Replace(match, "v"+registryFixtureVersion, "v0.1.0", 1), "no entry", mismatch},
 		{"source", missing, 200, strings.Replace(match, releaseRepo, "fixture-secret", 1), "no entry", mismatch},
 		{"invalid_index", `{}`, 200, match, "versions array", "checked documentation"},
-		{"incomplete", `{"versions":[{"version":"test","platforms":[]}]}`, 200, match, "missing platforms", "checked documentation"},
+		{"incomplete", `{"versions":[{"version":"0.1.0-beta.1","platforms":[]}]}`, 200, match, "missing platforms", "checked documentation"},
 	} {
 		// Run the real failing subtests in a child so we can check their exit
 		// status and diagnostics without modifying the live HTTP client.
@@ -106,7 +109,7 @@ func TestRegistryVersionDiagnostics(t *testing.T) {
 				continue
 			}
 			http.DefaultClient = &http.Client{Transport: registryResponses{tc.index, tc.page, tc.status}}
-			checkRegistryVersions(t, "test", func(t *testing.T, _ registryPage) {
+			checkRegistryVersions(t, registryFixtureVersion, func(t *testing.T, _ registryPage) {
 				t.Log("checked documentation")
 			})
 			return
@@ -126,7 +129,7 @@ func TestRegistryVersionDiagnostics(t *testing.T) {
 				strings.Contains(log, delay) != (tc.detail == delay) || strings.Contains(log, both) != (tc.detail == both) {
 				t.Fatalf("unexpected diagnosis: %s", log)
 			}
-			if strings.Count(log, "GET "+registryAPI+"/versions ") != 1 || strings.Count(log, "GET "+registryAPI+"/test ") != 1 {
+			if strings.Count(log, "GET "+registryAPI+"/versions ") != 1 || strings.Count(log, "GET "+registryAPI+"/"+registryFixtureVersion+" ") != 1 {
 				t.Fatalf("expected one request per endpoint: %s", log)
 			}
 		})
