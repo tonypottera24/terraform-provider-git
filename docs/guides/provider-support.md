@@ -120,6 +120,12 @@ The [provider inventory](https://github.com/tonypottera24/terraform-provider-git
 covers Linux amd64, Terraform `1.17.0-alpha20260827` with
 `TF_ENABLE_PLUGGABLE_STATE_STORAGE=1` and the alpha.6 ZIP. The tests used
 disposable Git repositories, a local SSH transport and a simulated S3
-endpoint. The branch checks ran in both encryption modes. The tests used
-mock keyrings or environment identities. [Native keyring checks](https://github.com/tonypottera24/terraform-provider-git/issues/30)
-are tracked separately.
+endpoint. The branch checks ran in both encryption modes with mock keyrings
+or environment identities.
+
+The [Linux keyring test](https://github.com/tonypottera24/terraform-provider-git/blob/main/keyring_linux_test.go)
+extends the [manual keyring checks](https://github.com/tonypottera24/terraform-provider-git/issues/30).
+It verifies enrollment and encrypted state sharing between two isolated
+GNOME Keyring sessions on one Linux host. It also checks duplicate enrollment
+and an unavailable Secret Service. Desktop login, persistence across reboots,
+macOS Keychain and Windows Credential Manager remain outside this test.
