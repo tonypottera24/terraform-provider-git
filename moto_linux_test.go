@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -33,23 +34,36 @@ func TestTerraformS3Import(t *testing.T) {
 		t.Fatal("expected a local Moto TCP port")
 	}
 	hcl, toolPath := terraformFixture(t)
-	source, client, bucket := motoSource(t, n)
-	old, _ := sourceObject(t, client, bucket)
-	source.run(t, "apply -replace=terraform_data.example -auto-approve -no-color")
-	source.run(t, "plan -input=false -detailed-exitcode -no-color")
-	reviewed, raw := sourceObject(t, client, bucket)
-	if old == reviewed {
-		t.Fatal("replacement did not create a new S3 version")
-	}
-	before := source.run(t, "state pull")
-	snapshot := decodeSnapshot(t, before)
-	snapshot.resource(t, "example")
-	if snapshot.Lineage == "" || snapshot.Serial == 0 {
-		t.Fatal("expected a versioned source snapshot")
-	}
-
 	for _, mode := range []string{"encrypted", "plaintext"} {
 		t.Run(mode, func(t *testing.T) {
+			// Use a separate bucket so the old writer never runs again after cutover.
+			source, client, bucket := motoSource(t, n)
+			old, _ := sourceObject(t, client, bucket)
+			source.run(t, "apply -replace=terraform_data.example -auto-approve -no-color")
+			source.run(t, "plan -input=false -detailed-exitcode -no-color")
+			reviewed, raw := sourceObject(t, client, bucket)
+			if old == reviewed {
+				t.Fatal("replacement did not create a new S3 version")
+			}
+			before := source.run(t, "state pull")
+			snapshot := decodeSnapshot(t, before)
+			resourceID := snapshot.resource(t, "example").Instances[0].Attributes.ID
+			if snapshot.Lineage == "" || snapshot.Serial == 0 {
+				t.Fatal("expected a versioned source snapshot")
+			}
+
+			checkSource := func(t *testing.T, versions *s3.ListObjectVersionsOutput) {
+				t.Helper()
+				current, data := sourceObject(t, client, bucket)
+				if current != reviewed || !bytes.Equal(data, raw) {
+					t.Fatal("S3 state version or contents changed")
+				}
+				after := bucketHistory(t, client, bucket)
+				if !reflect.DeepEqual(versions.Versions, after.Versions) || !reflect.DeepEqual(versions.DeleteMarkers, after.DeleteMarkers) {
+					t.Fatal("S3 state or lock history changed")
+				}
+			}
+
 			remote := testBareRepository(t)
 			openSSH(t, remote)
 			const name = "state/demo"
@@ -68,21 +82,19 @@ func TestTerraformS3Import(t *testing.T) {
 			}
 			wd := writeRoot(t, dest, public)
 			runCommand(t, wd, "terraform", "init", "-backend=false", "-input=false", "-no-color")
-			importVersion := func(t *testing.T, version, wantError string) {
+			importVersion := func(t *testing.T, version, wantError string) (string, *s3.ListObjectVersionsOutput) {
 				t.Helper()
 				versions := bucketHistory(t, client, bucket)
 				cmd := exec.CommandContext(t.Context(), filepath.Join(wd, toolPath), append(args, "-version-id", version)...)
 				cmd.Dir = wd
 				out, err := cmd.CombinedOutput()
-				after := bucketHistory(t, client, bucket)
-				if !reflect.DeepEqual(versions.Versions, after.Versions) || !reflect.DeepEqual(versions.DeleteMarkers, after.DeleteMarkers) {
-					t.Fatal("import changed S3 state or lock history")
-				}
+				checkSource(t, versions)
+				commit := strings.TrimSpace(string(out))
 				if wantError == "" {
-					if err != nil || strings.TrimSpace(string(out)) != runCommand(t, remote, "git", "rev-parse", name) {
+					if err != nil || commit != runCommand(t, remote, "git", "rev-parse", name) {
 						t.Fatalf("import did not confirm the published commit: %v %s", err, out)
 					}
-					return
+					return commit, versions
 				}
 				if err == nil || !strings.Contains(string(out), wantError) {
 					t.Fatalf("expected %q, got %v: %s", wantError, err, out)
@@ -90,6 +102,7 @@ func TestTerraformS3Import(t *testing.T) {
 				if runCommand(t, remote, "git", "for-each-ref") != "" {
 					t.Fatal("rejected import created a Git ref")
 				}
+				return "", nil
 			}
 			t.Run("superseded version", func(t *testing.T) {
 				importVersion(t, old, "does not match the reviewed version ID")
@@ -107,14 +120,39 @@ func TestTerraformS3Import(t *testing.T) {
 				}
 				importVersion(t, reviewed, "S3 state is locked")
 			})
-			importVersion(t, reviewed, "")
+			// The old writer has released its lock. Only Git may change from here.
+			imported, versions := importVersion(t, reviewed, "")
+			defer checkSource(t, versions)
+
 			// Check the original bytes as well as Terraform's normalized output.
 			read(t, reader, string(raw))
-			fresh := cliRoot(checkout(t, dest, public))
-			if fresh.run(t, "state pull") != before {
+			dest = requireExistingConfig(dest)
+			writer := cliRoot(checkout(t, dest, public))
+			if writer.run(t, "state pull") != before {
 				t.Fatal("import changed the Terraform snapshot, resource IDs or metadata")
 			}
-			fresh.run(t, "plan -input=false -detailed-exitcode -no-color")
+			writer.run(t, "plan -input=false -detailed-exitcode -no-color")
+			changed := bytes.Replace(dest, []byte("hello from Git"), []byte("after S3 import"), 1)
+			writeFile(t, filepath.Join(string(writer), "main.tf"), string(changed), 0600)
+			writer.run(t, "apply -input=false -auto-approve -no-color")
+
+			peer := cliRoot(checkout(t, changed, public))
+			updated := decodeSnapshot(t, peer.run(t, "state pull"))
+			if updated.Lineage != snapshot.Lineage || updated.Serial <= snapshot.Serial {
+				t.Fatalf("expected the same lineage and a higher serial, got serial %d -> %d", snapshot.Serial, updated.Serial)
+			}
+			if updated.resource(t, "example").Instances[0].Attributes.ID != resourceID {
+				t.Fatal("first Git apply replaced the imported resource")
+			}
+			if peer.invoke(t, "console", "terraform_data.example.input\n", "") != `"after S3 import"` {
+				t.Fatal("second checkout did not read the updated input")
+			}
+			peer.run(t, "plan -input=false -detailed-exitcode -no-color")
+			runCommand(t, remote, "git", "merge-base", "--is-ancestor", imported, name)
+			if runCommand(t, remote, "git", "ls-tree", "--name-only", name, "--", lockFile) != "" {
+				t.Fatal("Git state remained locked after verification")
+			}
+			t.Logf("first Git apply verified from a second checkout, serial %d -> %d", snapshot.Serial, updated.Serial)
 		})
 	}
 }
@@ -182,8 +220,7 @@ func sourceObject(t *testing.T, client *s3.Client, bucket string) (string, []byt
 	return id, raw
 }
 
-// Compare the whole disposable bucket around each command. Terraform itself
-// creates and deletes lock files outside these intervals.
+// Include every version and delete marker so even a short-lived lock is visible.
 func bucketHistory(t *testing.T, client *s3.Client, bucket string) *s3.ListObjectVersionsOutput {
 	t.Helper()
 	all, err := client.ListObjectVersions(t.Context(), &s3.ListObjectVersionsInput{Bucket: &bucket})
