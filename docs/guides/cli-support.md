@@ -36,34 +36,30 @@ drills.
 
 For a one-time S3 copy, see [Import state from S3](import-s3.md).
 
-### Upgrade from alpha.6 on the same branch
+### Upgrade from alpha.7 on the same branch
 
-[Check your branch name](provider-support.md#check-branch-names-before-upgrading)
-before changing the version. Alpha.7 rejects names starting with `refs/`.
-Removing the prefix can select a different state. If you still use alpha.5,
-follow the [alpha.6 guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.6/docs/guides/cli-support.md#upgrade-from-alpha5-on-the-same-branch)
-first.
+Alpha.8 keeps the state format and branch naming rules from alpha.7.
+If you still use alpha.6, [check your branch name](provider-support.md#check-branch-names-before-upgrading)
+and see the [alpha.7 guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.7/docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
+Removing a leading `refs/` can select a different state.
 
 The [upgrade test](https://github.com/tonypottera24/terraform-provider-git/blob/main/upgrade_linux_test.go)
-passed with both signed Linux amd64 packages in encrypted and plaintext
-mode. The Git tip and state bytes stayed unchanged through the upgrade.
-Both `state migrate -upgrade` and the following `init` preserved the
-`hashicorp/random` 3.9.1 selection and all 14 checksums in the test project.
-The next plan reported no changes. A competing plan identified the held
-lock. After unlock, an update advanced the serial from 1 to 2 and preserved
-the lineage and both resource IDs.
+checks both encrypted and plaintext branches. It verifies that the Git tip,
+snapshot and other provider selections and checksums stay unchanged during
+the upgrade. After a clean plan, it checks lock contention and confirms that
+a second checkout sees the next update with the same lineage and resource IDs.
 
 Pause all writers. Record the remote tip and protect the output of
 `terraform state pull` as plaintext. Keep the same SSH remote, branch,
 encryption mode and recipients throughout the upgrade.
 
 1. Save a copy of your existing `.terraform.lock.hcl`. Leave the original
-   in place. In an empty directory such as `../alpha7`, create `main.tf`
-   with only the [alpha.7 provider requirement](../index.md#install-the-provider).
+   in place. In an empty directory such as `../alpha8`, create `main.tf`
+   with only the [alpha.8 provider requirement](../index.md#install-the-provider).
    Run `terraform init` there and review the new dependency lock file.
 2. Return to the original root and change the Git provider version pin
-   to `0.1.0-alpha.7`. Add `from.tfmigrate.hcl` describing the existing
-   alpha.6 store. This example uses the default remote and encryption.
+   to `0.1.0-alpha.8`. Add `from.tfmigrate.hcl` describing the existing
+   alpha.7 store. This example uses the default remote and encryption.
    Match your actual settings, including `encrypt = false` for a plaintext
    branch.
 
@@ -71,7 +67,7 @@ encryption mode and recipients throughout the upgrade.
    state_store_provider {
      git = {
        source  = "tonypottera24/git"
-       version = "0.1.0-alpha.6"
+       version = "0.1.0-alpha.7"
      }
    }
    from {
@@ -88,11 +84,11 @@ encryption mode and recipients throughout the upgrade.
    ```sh
    terraform state migrate -upgrade -input=false \
      -source-provider-lock-file=.terraform.lock.hcl \
-     -destination-provider-lock-file=../alpha7/.terraform.lock.hcl
+     -destination-provider-lock-file=../alpha8/.terraform.lock.hcl
    ```
 
 4. Verify that the tip is unchanged and the resulting lock file selects
-   alpha.7. Compare the versions and checksums of other providers with your
+   alpha.8. Compare the versions and checksums of other providers with your
    saved lock file. Remove `from.tfmigrate.hcl`, run `terraform init` and
    repeat the comparison. Investigate unexpected changes before applying.
 5. Compare `terraform state pull` with the original snapshot and run

@@ -99,8 +99,10 @@ installation, use the [pinned alpha example](docs/index.md) and set
 version. The [branch_ref function](docs/functions/branch_ref.md) returns the
 full reference for a short branch name.
 
-To upgrade from alpha.6, use the [same-branch procedure](docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
-The state format and encryption settings stay the same.
+To upgrade from alpha.7, use the [same-branch procedure](docs/guides/cli-support.md#upgrade-from-alpha7-on-the-same-branch).
+Alpha.8 keeps the state format and encryption settings unchanged. See
+[how to check a write after an SSH outage](docs/guides/cli-support.md#if-the-writer-cannot-reconnect)
+before retrying an interrupted apply.
 
 The local example below uses the development version. Keep its filesystem
 mirror separate from Registry installations.
@@ -347,7 +349,7 @@ after verifying the merged revision and updating the version in
 up-to-date `main` checkout. Use a new version for every release.
 
 ```sh
-tag=v0.1.0-alpha.7
+tag=v0.1.0-alpha.8
 git tag "$tag"
 git push origin "refs/tags/$tag"
 gh workflow run test.yml --ref main -f tag="$tag"
@@ -370,10 +372,10 @@ events to the Registry.
 ### Verify Registry publication
 
 Run [Verify Registry publication](.github/workflows/verify-registry.yml)
-from `main` with an existing alpha tag. For example, to check alpha.7, run
+from `main` with an existing alpha tag. For example, to check alpha.8, run
 
 ```sh
-gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.8
 ```
 
 The workflow checks public data once. It has read access to repository
@@ -392,7 +394,7 @@ log records the time, tag commit, HTTP status and result for each check.
 To run the native tests against a published version, add `-f native=true`.
 
 ```sh
-gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7 -f native=true
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.8 -f native=true
 ```
 
 Once verification passes, the workflow shares the six verified ZIPs with
@@ -406,14 +408,14 @@ in `tag`. This enables the native tests and adds the upgrade on Linux amd64.
 Use `-f upgrade_from=previous` for automatic selection.
 
 ```sh
-gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.7 -f upgrade_from=v0.1.0-alpha.6
+gh workflow run verify-registry.yml --ref main -f tag=v0.1.0-alpha.8 -f upgrade_from=v0.1.0-alpha.7
 ```
 
 To run the Registry checks locally on Linux amd64, fetch the tag and put the
 pinned Terraform CLI, Go, Git, `gpg` and `gpgv` on `PATH`.
 
 ```sh
-TF_REGISTRY_TAG=v0.1.0-alpha.7 go test -count=1 -v -run '^TestRegistryPublication$' .
+TF_REGISTRY_TAG=v0.1.0-alpha.8 go test -count=1 -v -run '^TestRegistryPublication$' .
 ```
 
 Save the run link before any manual resync. A later passing run confirms

@@ -14,7 +14,9 @@ The Terraform 1.17.3 stable CLI cannot parse the block.
 Check [Git provider capabilities](guides/provider-support.md) before
 choosing a branch. See [Terraform CLI support](guides/cli-support.md) before
 editing or migrating state. The guide covers encrypted and plaintext
-branches, lock behavior and local backup limitations.
+branches, lock behavior and local backup limitations. If an apply loses
+its SSH connection, [check which snapshot Git saved](guides/cli-support.md#if-ssh-disconnects-during-apply)
+before you retry.
 If you accidentally ran `state rm`, see
 [Recover a removed resource binding](guides/recover-binding.md).
 
@@ -28,9 +30,10 @@ Git branch. Routine state operations use Git over SSH.
 
 ## Install the provider
 
+If you use alpha.7, follow the [same-branch upgrade procedure](guides/cli-support.md#upgrade-from-alpha7-on-the-same-branch).
+Keep the existing remote, branch, encryption mode and recipients.
 If you use alpha.6, [check your branch name](guides/provider-support.md#check-branch-names-before-upgrading)
-before you [upgrade on the same branch](guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
-Keep the existing remote, encryption mode and recipients.
+before following the [alpha.7 upgrade guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.7/docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
 Check the host key and configure your Git author and committer. For an existing
@@ -44,7 +47,7 @@ terraform {
   required_providers {
     git = {
       source  = "tonypottera24/git"
-      version = "0.1.0-alpha.7"
+      version = "0.1.0-alpha.8"
     }
   }
 }
@@ -57,7 +60,7 @@ your machine and include the `.exe` extension on Windows.
 ```sh
 export TF_ENABLE_PLUGGABLE_STATE_STORAGE=1
 terraform init
-tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.7/linux_amd64/terraform-provider-git_v0.1.0-alpha.7
+tool=.terraform/providers/registry.terraform.io/tonypottera24/git/0.1.0-alpha.8/linux_amd64/terraform-provider-git_v0.1.0-alpha.8
 git config --get user.email
 ```
 
@@ -128,7 +131,7 @@ terraform state list
 * `branch` (required, string) is a short branch name such as `state/demo`.
   Use one dedicated branch per root module. Only the `default` workspace is
   supported. Names starting with `refs/` can select a different branch in
-  alpha.6. Alpha.7 [rejects these names](guides/provider-support.md#check-branch-names-before-upgrading).
+  alpha.6. Alpha.7 and later [reject these names](guides/provider-support.md#check-branch-names-before-upgrading).
 * `remote` (optional, string) names a configured Git remote and defaults to
   `origin`. Omit it to use the default. An explicit name cannot be empty
   or start with a dash. Its fetch and push URLs must be identical and use SSH.
