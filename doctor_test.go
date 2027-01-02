@@ -13,7 +13,6 @@ func TestManagementRejectsFullRef(t *testing.T) {
 		{"doctor"},
 		{"import-s3", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed"},
 		{"rekey", "-expect", "reviewed"},
-		{"migrate", "-expect", "reviewed"},
 	} {
 		var out bytes.Buffer
 		err := manage(t.Context(), append(args, "-branch", "refs/heads/state/demo"), &out)

@@ -5,12 +5,23 @@ page_title: "Manage state keys"
 # Manage state keys
 
 This guide applies to encrypted branches. For [plaintext branches](../index.md#state-store-settings),
-skip key setup. The `migrate` and `rekey` commands only operate on encrypted state.
+skip key setup and recipient changes.
 
 Git uses SSH for repository access. Each person, device, and CI environment
 uses a separate [age hybrid identity](https://age-encryption.org/) to decrypt
 state. Anyone with an enrolled private key and a copy of the ciphertext can
 read that snapshot. Git access alone does not grant decryption.
+
+## Existing encrypted branches
+
+The state branch must contain `.age-recipients` alongside the encrypted
+snapshot. If the list is missing, stop. Check the branch and its history
+before attempting a write. `rekey` requires an existing list.
+
+If you still use the alpha.1 shared key format, complete the
+[alpha.8 conversion procedure](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.8/docs/guides/keys.md#migrate-from-010-alpha1)
+with the alpha.8 executable before upgrading. Terraform's
+`state migrate` cannot convert encryption formats.
 
 ## Set up a device
 
@@ -83,8 +94,8 @@ use the OS keyring. Restrict secrets to trusted jobs and reviewed inputs.
 "$tool" rekey -branch state/demo -expect REVIEWED_COMMIT_ID
 ```
 
-Use `-remote states` if the configured remote is `states`. These maintenance
-commands take the branch and remote explicitly and do not read your HCL.
+Use `-remote states` if the configured remote is `states`. The `rekey`
+command takes the branch and remote explicitly and does not read your HCL.
 A changed tip, active lock, or unchanged list stops the operation. A single
 conditional Git push updates the ciphertext and public list together.
 The command prints the new commit ID. If a push cannot be confirmed,
@@ -95,39 +106,3 @@ with `terraform state list`. Resume writers after verifying the new tip.
 Previous commits retain their original recipients. Removing a key does
 not revoke access to historical snapshots or previously copied data.
 Rotate any credentials a former reader should no longer have.
-
-## Migrate from 0.1.0-alpha.1
-
-The old branch has no public list. Migration is a one-way operation.
-Keep a secure backup of the old identity and record the old commit ID.
-Stop all writers and resolve outstanding locks with the old provider first.
-
-1. Prepare a **fresh checkout** and a new dependency lock entry. This
-   Terraform alpha excludes the state provider from `terraform init -upgrade`.
-   Use the [installation example](../index.md) in an empty directory to
-   install only the new provider. Review the provider source, version, and
-   signing key. Replace only the `registry.terraform.io/tonypottera24/git`
-   block in the checkout's `.terraform.lock.hcl` with that generated entry.
-   Keep unrelated locks intact. Update the version in `required_providers`
-   to match. Keep the same SSH remote and branch.
-2. In the fresh checkout, use the new executable to enroll new identities.
-   Exclude the old shared key from the list. Select the operator's new
-   identity in the OS keyring or through the CI secret.
-3. For the migration command only, supply the old shared secret line as
-   `TF_GIT_PREVIOUS_AGE_IDENTITY` from a secret manager. Use the reviewed
-   branch, remote, and full commit ID from the previous procedure.
-
-```sh
-"$tool" migrate -branch state/demo -expect REVIEWED_COMMIT_ID
-```
-
-4. Remove the migration secret from the process environment. Commit the
-   reviewed configuration, lock file, and public list together. Use clean
-   checkouts with that revision. Run `terraform init`, `terraform state list`,
-   and `terraform plan` with the new identities. Confirm the expected
-   resources before allowing any apply.
-
-Migration decrypts the old snapshot in memory, re-encrypts it for the team,
-and verifies the bytes with the new operator key before publishing.
-The old provider rejects the new branch layout. If every identity capable
-of decrypting a snapshot is lost, its Git history alone cannot recover it.

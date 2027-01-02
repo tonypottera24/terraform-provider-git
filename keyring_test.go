@@ -15,12 +15,10 @@ import (
 
 func clearIdentityEnv(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{keyEnv, previousKeyEnv} {
-		// Even an empty environment identity bypasses the local keyring.
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
+	// Even an empty environment identity bypasses the local keyring.
+	t.Setenv(keyEnv, "")
+	if err := os.Unsetenv(keyEnv); err != nil {
+		t.Fatal(err)
 	}
 }
 

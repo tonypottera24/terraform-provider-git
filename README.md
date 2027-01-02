@@ -44,8 +44,9 @@ The optional `remote` selects a Git remote in the checkout and defaults to
 By default, each device and CI job uses its own [age](https://age-encryption.org/)
 hybrid identity. Commit the public keys in `.age-recipients` beside the
 root module. See [key setup and membership changes](docs/guides/keys.md).
-**Upgrading from alpha.1 requires a one-time migration** before Terraform
-can open an existing state branch.
+Existing encrypted branches must already contain `.age-recipients`.
+If yours still uses the alpha.1 shared key, see
+[the upgrade note](docs/guides/keys.md#existing-encrypted-branches) first.
 
 Only the `default` Terraform workspace is supported. Moving a directory does
 not change the configured branch. Changing the remote or branch selects a

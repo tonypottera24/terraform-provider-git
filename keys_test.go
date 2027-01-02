@@ -20,10 +20,7 @@ func TestLocalAndCIIdentity(t *testing.T) {
 	repository(t)
 	t.Chdir(t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv(keyEnv, "")
-	if err := os.Unsetenv(keyEnv); err != nil {
-		t.Fatal(err)
-	}
+	clearIdentityEnv(t)
 	runCommand(t, ".", "git", "init", "-q")
 	if _, err := currentIdentity(t.Context()); err == nil {
 		t.Fatal("read an identity without a configured Git account")
@@ -111,27 +108,24 @@ func TestManageRecipients(t *testing.T) {
 	runCommand(t, wd, "git", "init", "-q")
 	runCommand(t, wd, "git", "remote", "add", "states", testURL)
 	const name = "state/team"
-	alice, bob, ci, shared := identity(t), identity(t), identity(t), identity(t)
+	alice, bob, ci := identity(t), identity(t), identity(t)
 	t.Setenv(keyEnv, alice.String())
-	t.Setenv(previousKeyEnv, shared.String())
+	t.Setenv("TF_GIT_TEST_IDENTITY", "unused-identity")
 	target := store(alice, name, bob)
-	// The old provider wrote a raw age ciphertext and no recipient file.
+	// Decryption alone must never authorize a change without current membership.
 	const payload = "existing snapshot\n"
-	var buf bytes.Buffer
-	w, err := age.Encrypt(&buf, shared.Recipient())
+	encrypted, err := target.client.encrypt([]byte(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = w.Write([]byte(payload)); err != nil {
-		t.Fatal(err)
+	writeFile(t, filepath.Join(wd, stateFile), string(encrypted), 0600)
+	publish := func(file, message string) {
+		t.Helper()
+		runCommand(t, wd, "git", "add", file)
+		runCommand(t, wd, "git", "commit", "-qm", message)
+		runCommand(t, wd, "git", "push", dir, "HEAD:refs/heads/"+name)
 	}
-	if err = w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(wd, stateFile), buf.String(), 0600)
-	runCommand(t, wd, "git", "add", stateFile)
-	runCommand(t, wd, "git", "commit", "-qm", "alpha.1 snapshot")
-	runCommand(t, wd, "git", "push", dir, "HEAD:refs/heads/"+name)
+	publish(stateFile, "snapshot missing recipients")
 	head := func() string { return runCommand(t, dir, "git", "rev-parse", name) }
 	ciphertext := func() []byte {
 		got, err := git(t.Context(), dir, nil, "show", name+":"+stateFile)
@@ -140,13 +134,13 @@ func TestManageRecipients(t *testing.T) {
 		}
 		return got
 	}
-	change := func(op, expect string, wantErr bool) {
+	rekey := func(expect string, wantErr bool) {
 		t.Helper()
 		before := head()
 		var out bytes.Buffer
-		err := manage(t.Context(), []string{op, "-branch", name, "-remote", "states", "-expect", expect}, &out)
+		err := manage(t.Context(), []string{"rekey", "-branch", name, "-remote", "states", "-expect", expect}, &out)
 		if (err != nil) != wantErr {
-			t.Fatalf("%s error: %v", op, err)
+			t.Fatalf("rekey error: %v", err)
 		}
 		if wantErr {
 			if before != head() || out.Len() != 0 {
@@ -166,31 +160,25 @@ func TestManageRecipients(t *testing.T) {
 			t.Fatal("unexpected state change")
 		}
 	}
-	writeFile(t, recipientsFile, recipients(alice, bob), 0600)
+	writeFile(t, recipientsFile, string(target.client.manifest), 0600)
 	rejectLock(target)
-	change("rekey", head(), true)
-	t.Setenv(previousKeyEnv, ci.String())
-	change("migrate", head(), true)
-	t.Setenv(previousKeyEnv, shared.String())
-	writeFile(t, recipientsFile, recipients(alice, bob, shared), 0600)
-	change("migrate", head(), true)
-	writeFile(t, recipientsFile, recipients(alice, bob), 0600)
-	change("migrate", head(), false)
-	change("migrate", head(), true)
+	rekey(head(), true)
+	writeFile(t, recipientsFile, recipients(bob), 0600)
+	publish(recipientsFile, "operator can decrypt but is not on the list")
+	writeFile(t, recipientsFile, string(target.client.manifest), 0600)
+	rekey(head(), true)
+	publish(recipientsFile, "complete snapshot")
 	read(t, target, payload)
 	read(t, store(bob, name, alice), payload)
-	if _, err := decrypt(ciphertext(), shared); err == nil {
-		t.Fatal("shared identity still works")
-	}
 	old := head()
 	id := acquire(t, target)
 	writeFile(t, recipientsFile, recipients(alice, ci), 0600)
-	change("rekey", head(), true)
+	rekey(head(), true)
 	release(t, target, id, false)
-	change("rekey", old, true)
+	rekey(old, true)
 	before := ciphertext()
-	change("rekey", head(), false)
-	change("rekey", head(), true)
+	rekey(head(), false)
+	rekey(head(), true)
 	rejectLock(target) // Alice still has access but this checkout has stale membership.
 	rejectLock(store(bob, name, alice))
 	current := store(ci, name, alice)

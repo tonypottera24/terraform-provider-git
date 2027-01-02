@@ -221,9 +221,6 @@ func (c *client) inspect(ctx context.Context, dir string) (*transaction, error) 
 		tx.plain = s.state
 	} else {
 		// A stale checkout must never restore removed recipients or drop a new member.
-		if s.recipients == nil {
-			return nil, errors.New("state has no recipient list, migrate the unlocked alpha.1 branch explicitly")
-		}
 		if !bytes.Equal(s.recipients, c.manifest) {
 			return nil, errors.New("state recipients differ from .age-recipients, update your checkout or explicitly rekey the unlocked branch")
 		}

@@ -88,10 +88,15 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 	for _, s := range os.Environ() {
 		k, _, _ := strings.Cut(s, "=")
 		// Environment names are case-insensitive on Windows.
-		switch strings.ToUpper(k) {
+		k = strings.ToUpper(k)
+		// Keep provider identities out of Git even if a caller exports unused ones.
+		if strings.HasPrefix(k, "TF_GIT_") && strings.HasSuffix(k, "_IDENTITY") {
+			continue
+		}
+		switch k {
 		case "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN":
 			continue
-		case keyEnv, previousKeyEnv, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_ALLOW_PROTOCOL":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_ALLOW_PROTOCOL":
 			continue
 		}
 		cmd.Env = append(cmd.Env, s)
@@ -221,6 +226,9 @@ func (b branch) readSnapshot(ctx context.Context, dir, tip string) (snapshot, er
 		}
 	} else if s.state == nil {
 		return s, errors.New("state file missing from existing branch")
+	}
+	if !b.plaintext && s.recipients == nil {
+		return s, errors.New("encrypted state branch is missing .age-recipients")
 	}
 	return s, nil
 }

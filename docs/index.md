@@ -38,11 +38,11 @@ If you use alpha.6, [check your branch name](guides/provider-support.md#check-br
 before following the [alpha.7 upgrade guide](https://github.com/tonypottera24/terraform-provider-git/blob/v0.1.0-alpha.7/docs/guides/cli-support.md#upgrade-from-alpha6-on-the-same-branch).
 
 In a private Git checkout, configure a writable SSH remote named `origin`.
-Check the host key and configure your Git author and committer. For an existing
-alpha.1 branch, follow the [migration guide](guides/keys.md) before running Terraform
-against the stored state. For a new root, start with only the provider
-requirement in `main.tf`. This lets Terraform create the dependency lock
-file before it needs to trust a provider with state.
+Check the host key and configure your Git author and committer. For an
+[existing encrypted branch](guides/keys.md#existing-encrypted-branches),
+verify its recipient list before upgrading. For a new root, start with only
+the provider requirement in `main.tf`. This lets Terraform create the
+dependency lock file before it needs to trust a provider with state.
 
 ```hcl
 terraform {

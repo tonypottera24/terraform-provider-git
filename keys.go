@@ -15,7 +15,6 @@ import (
 
 const (
 	keyEnv          = "TF_GIT_AGE_IDENTITY"
-	previousKeyEnv  = "TF_GIT_PREVIOUS_AGE_IDENTITY"
 	identityService = "registry.terraform.io/tonypottera24/git/age"
 )
 
@@ -65,14 +64,6 @@ func parseKeys(data []byte, id *age.HybridIdentity) (keys, error) {
 	return keys{key: id, recipients: recipients, manifest: []byte(strings.Join(names, "\n") + "\n")}, nil
 }
 
-func envIdentity(name string) (*age.HybridIdentity, error) {
-	id, err := age.ParseHybridIdentity(strings.TrimSpace(os.Getenv(name)))
-	if err != nil {
-		return nil, errors.New("expected one native age hybrid secret key in " + name)
-	}
-	return id, nil
-}
-
 func account(ctx context.Context) (string, error) {
 	out, err := git(ctx, "", nil, "config", "--get", "user.email")
 	email := strings.TrimSpace(string(out))
@@ -85,8 +76,12 @@ func account(ctx context.Context) (string, error) {
 func currentIdentity(ctx context.Context) (*age.HybridIdentity, error) {
 	// An explicit CI identity selects the secret source, even if misconfigured.
 	// Never retry with another principal after a missing or invalid secret.
-	if _, set := os.LookupEnv(keyEnv); set {
-		return envIdentity(keyEnv)
+	if raw, set := os.LookupEnv(keyEnv); set {
+		id, err := age.ParseHybridIdentity(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, errors.New("expected one native age hybrid secret key in " + keyEnv)
+		}
+		return id, nil
 	}
 	user, err := account(ctx)
 	if err != nil {

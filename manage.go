@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"filippo.io/age"
 )
 
 func manage(ctx context.Context, args []string, out io.Writer) error {
@@ -36,7 +34,6 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	name := flags.String("branch", "", "short state branch name")
 	var source s3Source
 	var expect string
-	requiresTip := args[0] == "migrate" || args[0] == "rekey"
 	usage := "usage: " + args[0] + " -branch NAME [-remote NAME]"
 	encrypt := true
 	if args[0] == "import-s3" || args[0] == "doctor" {
@@ -48,7 +45,7 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 		flags.StringVar(&source.key, "key", "", "state object key")
 		flags.StringVar(&source.version, "version-id", "", "reviewed S3 object version")
 		usage += " -bucket BUCKET -key KEY -version-id VERSION_ID"
-	} else if requiresTip {
+	} else if args[0] == "rekey" {
 		flags.StringVar(&expect, "expect", "", "reviewed tip commit ID")
 		usage += " -expect FULL_COMMIT_ID"
 	}
@@ -59,7 +56,7 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 		if source.bucket == "" || source.key == "" || source.version == "" || source.version == "null" {
 			return errors.New(usage + " (requires a non-null version ID)")
 		}
-	} else if requiresTip && expect == "" {
+	} else if args[0] == "rekey" && expect == "" {
 		return errors.New(usage)
 	}
 	b, err := resolve(ctx, *remote, *name)
@@ -71,24 +68,16 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if args[0] == "doctor" {
-		return doctor(ctx, b, k, out)
-	}
 	var tip string
-	if args[0] == "import-s3" {
+	switch args[0] {
+	case "doctor":
+		return doctor(ctx, b, k, out)
+	case "import-s3":
 		tip, err = source.importState(ctx, b, k)
-	} else {
-		var previous *age.HybridIdentity
-		if args[0] == "migrate" {
-			previous, err = envIdentity(previousKeyEnv)
-			if err != nil {
-				return err
-			}
-			if bytes.Contains(k.manifest, []byte(previous.Recipient().String())) {
-				return errors.New("remove the old shared identity from the new recipient list")
-			}
-		}
-		tip, err = b.rekey(ctx, expect, k, previous)
+	case "rekey":
+		tip, err = b.rekey(ctx, expect, k)
+	default:
+		return errors.New("unknown management command")
 	}
 	if err != nil {
 		return err
@@ -129,7 +118,7 @@ func doctor(ctx context.Context, b branch, k keys, out io.Writer) error {
 
 // One conditional push replaces both the ciphertext and recipient list.
 // A competing lock or update changes the parent and invalidates this push.
-func (b branch) rekey(ctx context.Context, expect string, k keys, previous *age.HybridIdentity) (string, error) {
+func (b branch) rekey(ctx context.Context, expect string, k keys) (string, error) {
 	dir, err := bareRepository(ctx, "")
 	if err != nil {
 		return "", err
@@ -145,25 +134,14 @@ func (b branch) rekey(ctx context.Context, expect string, k keys, previous *age.
 	if s.lock != nil {
 		return "", errors.New("cannot change recipients while the state branch is locked")
 	}
-	source := k.key
-	if previous != nil {
-		if s.recipients != nil {
-			return "", errors.New("this branch already has a recipient list, use rekey")
-		}
-		source = previous
-	} else {
-		if s.recipients == nil {
-			return "", errors.New("use migrate for an alpha.1 branch")
-		}
-		old, err := parseKeys(s.recipients, source)
-		if err != nil || !bytes.Equal(old.manifest, s.recipients) {
-			return "", errors.New("cannot confirm membership in the current state recipient list")
-		}
-		if bytes.Equal(s.recipients, k.manifest) {
-			return "", errors.New("state recipients are unchanged")
-		}
+	old, err := parseKeys(s.recipients, k.key)
+	if err != nil || !bytes.Equal(old.manifest, s.recipients) {
+		return "", errors.New("cannot confirm membership in the current state recipient list")
 	}
-	plain, err := decrypt(s.state, source)
+	if bytes.Equal(s.recipients, k.manifest) {
+		return "", errors.New("state recipients are unchanged")
+	}
+	plain, err := decrypt(s.state, k.key)
 	if err != nil {
 		return "", err
 	}

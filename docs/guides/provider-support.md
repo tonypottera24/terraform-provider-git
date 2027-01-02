@@ -4,8 +4,7 @@ page_title: "Git provider capabilities"
 
 # Git provider capabilities
 
-The [alpha.8 release](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.8)
-provides the `git_branch` state store, the
+The Git provider includes the `git_branch` state store, the
 [`branch_ref` function](../functions/branch_ref.md) and management
 commands in the provider executable. It has no managed resources or data
 sources. See [Terraform CLI support](cli-support.md) for individual commands.
@@ -52,7 +51,7 @@ This can [report the same input error twice](https://github.com/tonypottera24/te
 
 Starting with alpha.7, the provider reserves the `refs/` prefix. Use short
 names such as `state/demo` in `git_branch`, `branch_ref` and the `-branch`
-flag for `doctor`, `import-s3`, `rekey` and `migrate`. Each rejects full
+flag for `doctor`, `import-s3` and `rekey`. Each rejects full
 refs before contacting the remote. Neither `require_existing` nor the
 presence of a branch with that literal name changes the rule.
 
@@ -93,8 +92,7 @@ For plaintext, pass `-encrypt=false` to both `doctor` and `import-s3`.
 | --- | --- | --- |
 | [`doctor`](../index.md#check-an-existing-branch) | Check for an unlocked v4 snapshot, including recipients and decryption for encrypted state. | Compare the printed commit ID yourself. The check cannot reserve the branch or verify push access. |
 | [`key init`, `key public`](keys.md) | Create a local identity or print its public recipient. | Devices with the same Git email can use separate keyrings. Add each public recipient to `.age-recipients`. CI can supply `TF_GIT_AGE_IDENTITY`. |
-| [`rekey`](keys.md#add-or-remove-recipients) | Change the recipients of an encrypted branch. | Requires an unlocked branch and the reviewed commit via `-expect`. Older commits retain their recipients. |
-| [`migrate`](keys.md#migrate-from-010-alpha1) | Replace the alpha.1 shared identity with a recipient list. | Requires the old key, an unlocked branch and `-expect`. This is a one-way change. |
+| [`rekey`](keys.md#add-or-remove-recipients) | Change the recipients of an encrypted branch. | Requires membership in both lists, an unlocked branch and the reviewed commit via `-expect`. Older commits retain their recipients. |
 | [`import-s3`](import-s3.md) | Copy the exact bytes of a reviewed current S3 version to an unused branch. | Pause writers throughout. It checks the native `.tflock` but cannot lock S3, check DynamoDB locks or synchronize stores. |
 
 ## Track Terraform dependencies
