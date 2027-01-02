@@ -13,7 +13,7 @@ require (
 	github.com/hashicorp/terraform-plugin-framework v1.19.0 // Provider protocol and experimental StateStore RPCs.
 	github.com/hashicorp/terraform-plugin-go v0.31.0 // Exercise the provider RPC contract in process.
 	github.com/zalando/go-keyring v0.2.9 // Store individual age identities in the operating system keyring.
-	golang.org/x/mod v0.39.0 // Compare published alpha versions in upgrade tests.
+	golang.org/x/mod v0.39.0 // Validate and compare provider release tags.
 )
 
 require (

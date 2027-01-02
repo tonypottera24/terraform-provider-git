@@ -21,19 +21,13 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/mod/semver"
+	"github.com/tonypottera24/terraform-provider-git/internal/releasetag"
 )
 
 const (
 	registryAPI = "https://registry.terraform.io/v1/providers/tonypottera24/git"
 	releaseRepo = "https://github.com/tonypottera24/terraform-provider-git"
 )
-
-var alphaTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$`)
-
-func isAlphaTag(tag string) bool {
-	return alphaTag.MatchString(tag) && semver.IsValid(tag)
-}
 
 var releasePlatforms = []string{
 	"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64",
@@ -97,8 +91,8 @@ func TestRegistryPublication(t *testing.T) {
 	if !requested {
 		t.Skip("set TF_REGISTRY_TAG to check a published GitHub release")
 	}
-	if !isAlphaTag(tag) {
-		t.Fatal("expected a published tag such as v0.1.0-alpha.7")
+	if _, err := releasetag.IsPrerelease(tag); err != nil {
+		t.Fatal(err)
 	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Fatal("direct installation requires Linux amd64")

@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       upgrade_from:
-        description: Also run native tests and upgrade from an earlier alpha tag or previous
+        description: Also run native tests and upgrade from an earlier provider tag or previous
         type: string
         required: false
 

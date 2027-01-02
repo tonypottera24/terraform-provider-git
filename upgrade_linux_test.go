@@ -11,15 +11,16 @@ import (
 	"testing"
 
 	"github.com/hashicorp/hcl/v2/hclsimple"
+	"github.com/tonypottera24/terraform-provider-git/internal/releasetag"
 	"golang.org/x/mod/semver"
 )
 
 // GitHub can return releases out of version order. A source build has no
-// release tag and should exercise the newest published alpha.
-func previousAlpha(tags []string, target string) string {
+// release tag and should exercise the newest supported release.
+func previousRelease(tags []string, target string) string {
 	var previous string
 	for _, tag := range tags {
-		if !isAlphaTag(tag) || (target != "" && semver.Compare(tag, target) >= 0) {
+		if _, err := releasetag.IsPrerelease(tag); err != nil || (target != "" && semver.Compare(tag, target) >= 0) {
 			continue
 		}
 		if previous == "" || semver.Compare(tag, previous) > 0 {
@@ -29,15 +30,22 @@ func previousAlpha(tags []string, target string) string {
 	return previous
 }
 
-func TestPreviousAlpha(t *testing.T) {
-	tags := []string{"v0.2.0-alpha.1", "v0.1.0-alpha.10", "v0.1.0-alpha.9", "v1.0.0", "invalid", "v0.1.0-alpha.2"}
+func TestPreviousRelease(t *testing.T) {
+	tags := []string{
+		"v0.2.0-alpha.1", "v0.1.0-beta.10", "v0.1.0-alpha.10", "v0.1.0",
+		"v0.1.0-beta.9", "v0.1.0-alpha.9", "v0.1.0-rc.1", "v1.0", "invalid",
+	}
 	for target, want := range map[string]string{
 		"":                "v0.2.0-alpha.1",
-		"v0.2.0-alpha.1":  "v0.1.0-alpha.10",
+		"v0.2.0-alpha.1":  "v0.1.0",
+		"v0.1.1":          "v0.1.0",
+		"v0.1.0":          "v0.1.0-beta.10",
+		"v0.1.0-beta.10":  "v0.1.0-beta.9",
+		"v0.1.0-beta.1":   "v0.1.0-alpha.10",
 		"v0.1.0-alpha.10": "v0.1.0-alpha.9",
-		"v0.1.0-alpha.2":  "",
+		"v0.1.0-alpha.9":  "",
 	} {
-		if got := previousAlpha(tags, target); got != want {
+		if got := previousRelease(tags, target); got != want {
 			t.Errorf("previous release for %q = %q, want %q", target, got, want)
 		}
 	}
@@ -59,20 +67,22 @@ func TestProviderUpgrade(t *testing.T) {
 	pin := version
 	if release := os.Getenv("TF_ACC_RELEASE"); release != "" {
 		target = "v" + release
-		if !isAlphaTag(target) {
-			t.Fatal("expected an alpha release as the upgrade target")
+		if _, err := releasetag.IsPrerelease(target); err != nil {
+			t.Fatal(err)
 		}
 		pin = release
 	}
+	candidates := []string{from}
 	if from == "previous" {
 		data, err := os.ReadFile(os.Getenv("TF_ACC_RELEASE_LIST"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		from = previousAlpha(strings.Fields(string(data)), target)
+		candidates = strings.Fields(string(data))
 	}
-	if !isAlphaTag(from) || (target != "" && semver.Compare(from, target) >= 0) {
-		t.Fatal("upgrade requires an earlier published alpha")
+	from = previousRelease(candidates, target)
+	if from == "" {
+		t.Fatal("upgrade requires an earlier published alpha, beta or stable release")
 	}
 	t.Logf("upgrading %s to %s on linux_amd64", from, pin)
 	oldPin := strings.TrimPrefix(from, "v")
