@@ -164,6 +164,12 @@ reproduction procedure.
   With `encrypt = false`, Git stores `terraform.tfstate.empty` until the
   first write replaces it with `terraform.tfstate`. The temporary bare
   repository on disk also contains the plaintext Git objects.
+- In the source build, a client keeps its private temporary repository
+  while it holds the lock. Each operation checks the remote tip before
+  reusing local objects. Allow temporary disk space for all checkpoints
+  made under the lock. The provider removes the repository on unlock,
+  operation failure or cancellation, and cleans up on normal shutdown.
+  A forced process termination can leave temporary files behind.
 - Each update builds a direct child of the observed commit and [checks the
   expected remote tip](https://git-scm.com/docs/git-push).
   Competing clients cannot both publish children of the same tip. A client

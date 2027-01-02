@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,6 +102,10 @@ func check(t *testing.T, ds diag.Diagnostics, expectedError bool) {
 
 func acquire(t *testing.T, s *branchStore) string {
 	t.Helper()
+	// Some recovery tests deliberately abandon the original owner.
+	if s.tempRoot == "" {
+		s.tempRoot = t.TempDir()
+	}
 	var r ss.LockResponse
 	s.Lock(t.Context(), ss.LockRequest{StateID: "default", Operation: "apply"}, &r)
 	check(t, r.Diagnostics, false)
@@ -158,6 +163,7 @@ func TestIndependentBranchesAndRecovery(t *testing.T) {
 	update(t, a, "stale", true)
 	release(t, a, first, true)
 	release(t, b, current, false)
+	checkNoTemporaryRepos(t, b)
 	read(t, store(k, "state/a"), "new owner")
 	read(t, other, "independent")
 	raw := runCommand(t, dir, "git", "show", "state/a:"+stateFile)
@@ -225,6 +231,7 @@ func compete(t *testing.T, first, second func() *branchStore) {
 	repository(t)
 	type attempt struct {
 		ss.LockResponse
+		owner  *branchStore
 		reopen func() *branchStore
 	}
 	ready := make(chan struct{})
@@ -232,8 +239,8 @@ func compete(t *testing.T, first, second func() *branchStore) {
 	for _, open := range []func() *branchStore{first, second} {
 		go func() {
 			<-ready
-			r := attempt{reopen: open}
-			open().Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r.LockResponse)
+			r := attempt{owner: open(), reopen: open}
+			r.owner.Lock(t.Context(), ss.LockRequest{StateID: "default"}, &r.LockResponse)
 			results <- r
 		}()
 	}
@@ -249,6 +256,7 @@ func compete(t *testing.T, first, second func() *branchStore) {
 		t.Fatal("only the winner should receive a lock ID")
 	}
 	release(t, x.reopen(), x.LockID, false)
+	release(t, x.owner, x.LockID, true)
 	read(t, x.reopen(), "")
 }
 
@@ -357,6 +365,53 @@ func TestReadFailureIsNotAnEmptyBranch(t *testing.T) {
 	check(t, r.Diagnostics, true)
 }
 
+func checkNoTemporaryRepos(t *testing.T, s *branchStore) {
+	t.Helper()
+	if entries, err := os.ReadDir(s.tempRoot); err != nil || len(entries) != 0 {
+		t.Fatalf("expected no temporary state repositories, got %d entries, error %v", len(entries), err)
+	}
+}
+
+func TestLockedReadRequiresCurrentTip(t *testing.T) {
+	for _, reason := range []string{"deleted", "same lock, new commit", "force unlock", "offline", "canceled"} {
+		t.Run(reason, func(t *testing.T) {
+			remote := repository(t)
+			s := plainStore("state/demo")
+			id := acquire(t, s)
+			update(t, s, "checkpoint", false)
+			ctx := t.Context()
+			ref := s.client.ref
+			switch reason {
+			case "deleted":
+				runCommand(t, remote, "git", "update-ref", "-d", ref)
+			case "same lock, new commit":
+				next := runCommand(t, remote, "git", "commit-tree", ref+"^{tree}", "-p", ref, "-m", "external change")
+				runCommand(t, remote, "git", "update-ref", ref, next)
+			case "force unlock":
+				release(t, plainStore("state/demo"), id, false)
+			case "offline":
+				t.Setenv("TEST_REMOTE", filepath.Join(t.TempDir(), "missing.git"))
+			case "canceled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			var r ss.ReadResponse
+			s.Read(ctx, ss.ReadRequest{StateID: "default"}, &r)
+			check(t, r.Diagnostics, true)
+			if len(r.StateBytes) != 0 {
+				t.Fatal("returned a stale snapshot")
+			}
+			checkNoTemporaryRepos(t, s)
+			t.Setenv("TEST_REMOTE", remote)
+			// After discarding local objects, the same owner may still
+			// release an unchanged lock. A moved tip remains off limits.
+			release(t, s, id, reason != "offline" && reason != "canceled")
+			checkNoTemporaryRepos(t, s)
+		})
+	}
+}
+
 // A transport error may arrive after receive-pack has updated the branch.
 // Lose the response to an actual push, then exercise both readback outcomes.
 func TestLostPushAcknowledgement(t *testing.T) {
@@ -394,6 +449,7 @@ exec "$REAL_GIT" "$@"
 	var response ss.WriteResponse
 	s.Write(t.Context(), ss.WriteRequest{StateID: "default", StateBytes: []byte("unconfirmed")}, &response)
 	check(t, response.Diagnostics, true)
+	checkNoTemporaryRepos(t, s)
 	tip := runCommand(t, remote, "git", "rev-parse", "state/recovery")
 	if !strings.Contains(response.Diagnostics[0].Detail(), tip) {
 		t.Fatal("the operator needs the exact unconfirmed commit to check recovery")

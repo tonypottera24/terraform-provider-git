@@ -18,7 +18,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-type branchStore struct{ client *client }
+type branchStore struct {
+	client   *client
+	tempRoot string
+}
 
 var _ ss.StateStoreWithConfigure = (*branchStore)(nil)
 
@@ -30,6 +33,7 @@ type client struct {
 	requireExisting bool
 	mu              sync.Mutex
 	heldID, heldTip string
+	heldDir         string
 }
 
 func (*branchStore) Metadata(_ context.Context, req ss.MetadataRequest, r *ss.MetadataResponse) {
@@ -159,10 +163,26 @@ type transaction struct {
 	plain []byte
 }
 
-// Inspect the fetched snapshot on each operation. A branch can disappear
-// after initialization, including between reading state and taking a lock.
+var errStaleLock = errors.New("the lock or branch tip changed since acquisition, refusing a stale operation")
+
+func (c *client) currentSnapshot(ctx context.Context, dir string) (snapshot, error) {
+	if c.heldDir == "" {
+		return c.branch.load(ctx, dir)
+	}
+	// Only reuse objects for the exact commit we published. FETCH_HEAD
+	// predates the lock and any subsequent checkpoints.
+	tip, err := c.head(ctx, dir)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if tip == "" || tip != c.heldTip {
+		return snapshot{}, errStaleLock
+	}
+	return c.readSnapshot(ctx, dir, tip)
+}
+
 func (c *client) inspect(ctx context.Context, dir string) (*transaction, error) {
-	s, err := c.load(ctx, dir)
+	s, err := c.currentSnapshot(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -206,21 +226,34 @@ func (s *branchStore) run(ctx context.Context, id string, d *diag.Diagnostics, f
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	dir, err := bareRepository(ctx)
-	if err != nil {
-		d.AddError("Cannot create Git working directory", err.Error())
-		return
+	dir := c.heldDir
+	if dir == "" {
+		var err error
+		dir, err = bareRepository(ctx, s.tempRoot)
+		if err != nil {
+			d.AddError("Cannot create Git working directory", err.Error())
+			return
+		}
 	}
-	defer os.RemoveAll(dir)
 	tx, err := c.inspect(ctx, dir)
 	if err == nil && c.heldID != "" && (tx.info.ID != c.heldID || tx.tip != c.heldTip) {
-		err = errors.New("the lock or branch tip changed since acquisition, refusing a stale operation")
+		err = errStaleLock
 	}
 	if err == nil {
 		err = fn(tx)
 	}
 	if err != nil {
 		d.AddError("Git state operation failed", err.Error())
+	}
+	if c.heldID != "" && !d.HasError() && ctx.Err() == nil {
+		c.heldDir = dir
+		return
+	}
+	// On failure retain the expected lock ID and tip, never the objects.
+	// A later unlock must fetch and verify the remote state again.
+	c.heldDir = ""
+	if err := os.RemoveAll(dir); err != nil {
+		d.AddWarning("Git cleanup failed", "Could not remove the temporary state repository.")
 	}
 }
 

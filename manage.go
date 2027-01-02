@@ -100,7 +100,7 @@ func manage(ctx context.Context, args []string, out io.Writer) error {
 // Read only the current tip. A write probe or a temporary lock would itself
 // change the branch being diagnosed.
 func doctor(ctx context.Context, b branch, k keys, out io.Writer) error {
-	dir, err := bareRepository(ctx)
+	dir, err := bareRepository(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func doctor(ctx context.Context, b branch, k keys, out io.Writer) error {
 // One conditional push replaces both the ciphertext and recipient list.
 // A competing lock or update changes the parent and invalidates this push.
 func (b branch) rekey(ctx context.Context, expect string, k keys, previous *age.HybridIdentity) (string, error) {
-	dir, err := bareRepository(ctx)
+	dir, err := bareRepository(ctx, "")
 	if err != nil {
 		return "", err
 	}
