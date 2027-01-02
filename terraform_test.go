@@ -13,17 +13,14 @@ import (
 	"time"
 )
 
-// Exercise the actual experimental protocol, including fresh provider instances
-// and force-unlock from a different checkout. Only the SSH transport is local.
-func TestTerraform(t *testing.T) {
+// Install the source build or an exact release ZIP in a private CLI mirror.
+func terraformFixture(t *testing.T) ([]byte, string) {
+	t.Helper()
 	if os.Getenv("TF_ACC") != "1" {
 		t.Skip("set TF_ACC=1 with the pinned Terraform alpha on PATH")
 	}
-	remote := repository(t)
-	key, teammate := identity(t), identity(t)
 	t.Setenv("TF_ENABLE_PLUGGABLE_STATE_STORAGE", "1")
 	t.Setenv("CHECKPOINT_DISABLE", "1")
-	t.Setenv(keyEnv, key.String())
 	dir := t.TempDir()
 	mirror := filepath.Join(dir, "mirror")
 	base := filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
@@ -57,9 +54,22 @@ func TestTerraform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pin := version
 	if release != "" {
+		pin = release
 		config = bytes.Replace(config, []byte(version), []byte(release), 1)
 	}
+	tool := filepath.Join(".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, "terraform-provider-git_v"+pin)
+	return config, tool
+}
+
+// Exercise the actual experimental protocol, including fresh provider instances
+// and force-unlock from a different checkout. Only the SSH transport is local.
+func TestTerraform(t *testing.T) {
+	config, toolPath := terraformFixture(t)
+	remote := repository(t)
+	key, teammate := identity(t), identity(t)
+	t.Setenv(keyEnv, key.String())
 	config = append(config, []byte(`
 output "state_ref" {
   value = provider::git::branch_ref("state/demo")
@@ -100,11 +110,7 @@ output "state_ref" {
 	source := runCommand(t, b, "terraform", "state", "pull")
 	empty := repository(t)
 	serveSource(t, "success", b, empty, "state/demo", source)
-	pin := version
-	if release != "" {
-		pin = release
-	}
-	tool := filepath.Join(b, ".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, "terraform-provider-git_v"+pin)
+	tool := filepath.Join(b, toolPath)
 	runCommand(t, b, tool, "import-s3", "-branch", "state/demo", "-bucket", "fixture", "-key", "root.tfstate", "-version-id", "reviewed")
 	t.Setenv(keyEnv, key.String())
 	diagnosis := runCommand(t, b, tool, "doctor", "-branch", "state/demo")

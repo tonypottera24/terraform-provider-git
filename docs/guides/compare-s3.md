@@ -78,9 +78,10 @@ verification is complete.
 
 Use separate private repositories when teams need different Git access.
 Protect the branch against deletion and history rewrites while permitting
-ordinary pushes. For encrypted state, keep an independent recovery identity. Test recovery
-and measure plan time and repository growth with representative snapshots
-before relying on a large state.
+ordinary pushes. For encrypted state, keep an independent recovery identity.
+Test recovery and measure plan time, Git traffic and repository growth
+with representative snapshots. The [local benchmark](https://github.com/tonypottera24/terraform-provider-git/blob/main/benchmarks/state-size.md)
+shows how these costs varied with payload size in both encryption modes.
 
 ## Understand the locking difference
 
