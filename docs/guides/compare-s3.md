@@ -21,7 +21,7 @@ with `TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`.
 | Choose encryption | `encrypt` controls a request for server-side encryption. Amazon S3 applies bucket defaults even when the option is off. | `encrypt` controls client-side age encryption. It defaults to `true`. Setting it to `false` stores plaintext in Git. |
 | Acquire a lock | Enable `use_lockfile` for conditional creation of a separate lock object. | A conditional push commits the lock on the state branch. An unlocked client cannot write. A plan can add commits even with no resource changes. |
 | Resolve contention | Terraform can retry a recognized lock conflict until the CLI timeout. | A conflicting lock can fail immediately on the tested alpha. Keep locking enabled and retry after the current operation finishes. |
-| Recover a snapshot | HashiCorp recommends enabling S3 versioning. | Retain Git history and any historical decryption keys. An older commit alone cannot restore infrastructure. There is no automated restore command. |
+| Recover a snapshot | HashiCorp recommends enabling S3 versioning. | Retain Git history and historical decryption keys. [Restoring a snapshot](restore-snapshot.md) replaces state and leaves infrastructure unchanged. |
 | Check an existing state | Check the object version and lock using AWS tools. | Run `doctor` for a read-only check. Compare the reported commit with the one you intended to use. |
 
 ## What `encrypt` controls

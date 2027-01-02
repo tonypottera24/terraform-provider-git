@@ -206,8 +206,10 @@ in both modes.
 | `state rm`, `state replace-provider` | Edited state without a local backup. | Edited state without writing the requested file. |
 
 For a mistaken removal, [recover the binding](recover-binding.md) with
-the original import ID. Neither `import` nor `state push` can require a
-specific Git tip. Keep writers paused and avoid `state push -force`.
+the original import ID. For a [full snapshot restore](restore-snapshot.md),
+review the risk of bypassing Terraform's lineage and serial checks.
+Neither `import` nor `state push` can require a specific Git tip when
+acquiring the lock. Keep writers paused throughout recovery.
 
 ### First push to a new branch
 

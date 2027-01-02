@@ -203,6 +203,9 @@ Record the full branch tip before editing state. With this CLI, `state mv`,
 timestamped local backup in our tests. Keep the keys for older snapshots.
 If you accidentally removed a binding, [recover its ID from the earlier
 commit and import the existing object](docs/guides/recover-binding.md).
+For a [full snapshot restore](docs/guides/restore-snapshot.md), pause all
+writers, back up the current state and discard saved plans. Restoring an
+older snapshot can reuse a serial and leaves infrastructure unchanged.
 
 Leave Terraform locking enabled. A lock conflict can fail immediately
 even with `-lock-timeout` on the pinned Terraform alpha. An apply with

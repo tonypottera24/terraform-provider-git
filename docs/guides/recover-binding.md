@@ -8,7 +8,8 @@ If [`terraform state rm`](https://developer.hashicorp.com/terraform/cli/commands
 removed an address by mistake, you can use Git history to identify the
 object and [import](https://developer.hashicorp.com/terraform/cli/commands/import)
 it into **current** state. This recovers one binding. It cannot undo changes
-to infrastructure or restore an entire snapshot.
+to infrastructure. To replace all bindings, see
+[Restore a historical state snapshot](restore-snapshot.md).
 
 Use this procedure only if the object still exists, its resource supports
 import and no other address or state manages it. If the address was moved,
