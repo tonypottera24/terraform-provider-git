@@ -352,6 +352,28 @@ To test a source build locally, use the pinned Terraform CLI with Git, Go,
 TF_ACC=1 TF_ACC_UPGRADE_FROM=v0.1.0-alpha.7 go test -count=1 -v -run '^TestProviderUpgrade$' .
 ```
 
+### Test release packages without publishing
+
+On pull requests and pushes to `main`, [the release fixture test](release_linux_test.go)
+builds the same checkout as an alpha, two betas and a regular release.
+GoReleaser runs in snapshot mode. Each build goes through the release
+checks for six ZIPs, the manifest and checksums. A recording stand-in for
+`gh` checks the release arguments without contacting GitHub.
+
+On Linux amd64, Terraform installs the ZIPs from a temporary mirror and
+tests each consecutive upgrade in encrypted and plaintext modes. The job
+creates no tags, uses no signing key and uploads no packages. It runs
+alongside the [signed predecessor test](#test-a-provider-upgrade).
+
+To run it locally, use Linux amd64 with the pinned Terraform CLI, Go,
+Git, Bash, `curl`, `tar`, `unzip` and `sha256sum`. Leave `dist` absent so
+the test can link it to temporary storage. The test downloads GoReleaser
+and the locked Random provider.
+
+```sh
+TF_ACC=1 TF_ACC_RELEASE_FIXTURES=1 go test -count=1 -v -run '^TestReleaseFixtures$' .
+```
+
 ## Publishing a provider release
 
 Use a full version with a leading `v`. GitHub marks `vX.Y.Z-alpha.N` and

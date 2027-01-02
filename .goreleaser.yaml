@@ -1,5 +1,8 @@
 version: 2
 project_name: terraform-provider-git
+snapshot:
+  # Upgrade fixtures need the exact candidate version instead of a -devel suffix.
+  version_template: '{{ .Version }}'
 builds:
   - binary: '{{ .ProjectName }}_v{{ .Version }}'
     # Terraform distributes a single executable for each target.

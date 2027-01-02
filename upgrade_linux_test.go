@@ -101,12 +101,23 @@ func TestProviderUpgrade(t *testing.T) {
 		next.config = exampleConfig(t, pin)
 	} else {
 		// Source builds and unsigned candidates are only available in the mirror.
-		t.Setenv("TF_PLUGIN_CACHE_DIR", "")
-		mirror, gitDir := terraformMirror(t)
-		runCommand(t, upgradeFixture, "terraform", "providers", "mirror", "-platform=linux_amd64", mirror)
+		gitDir := upgradeMirror(t)
 		next.config, _ = installProvider(t, gitDir)
 		signedRelease(t, from).download(t, "linux_amd64", gitDir)
 	}
+	checkUpgradeModes(t, old, next)
+}
+
+func upgradeMirror(t *testing.T) string {
+	t.Helper()
+	t.Setenv("TF_PLUGIN_CACHE_DIR", "")
+	mirror, gitDir := terraformMirror(t)
+	runCommand(t, upgradeFixture, "terraform", "providers", "mirror", "-platform=linux_amd64", mirror)
+	return gitDir
+}
+
+func checkUpgradeModes(t *testing.T, old, next upgradeProvider) {
+	t.Helper()
 	t.Setenv("TF_INPUT", "false")
 	t.Run("encrypted", func(t *testing.T) {
 		key := identity(t)
