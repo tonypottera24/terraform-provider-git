@@ -95,8 +95,8 @@ func git(ctx context.Context, dir string, in []byte, args ...string) ([]byte, er
 	return stdout.Bytes(), nil
 }
 
-func bareRepository(ctx context.Context) (string, error) {
-	dir, err := os.MkdirTemp("", "terraform-git-")
+func bareRepository(ctx context.Context, parent string) (string, error) {
+	dir, err := os.MkdirTemp(parent, "terraform-git-")
 	if err != nil {
 		return "", errors.New("cannot create Git working directory")
 	}
@@ -144,7 +144,11 @@ func (b branch) load(ctx context.Context, dir string) (snapshot, error) {
 	if err != nil {
 		return s, err
 	}
-	s.tip = strings.TrimSpace(string(oid))
+	return b.readSnapshot(ctx, dir, strings.TrimSpace(string(oid)))
+}
+
+func (b branch) readSnapshot(ctx context.Context, dir, tip string) (snapshot, error) {
+	s := snapshot{tip: tip}
 	entries, err := git(ctx, dir, nil, "ls-tree", "-z", s.tip)
 	if err != nil {
 		return s, err

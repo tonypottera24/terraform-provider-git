@@ -15,15 +15,21 @@ import (
 	"time"
 )
 
-// Opt in explicitly. Each sample starts a real CLI and transfers the entire
-// snapshot multiple times. Keep the large fixtures out of normal acceptance.
+func buildMeter(t *testing.T) string {
+	t.Helper()
+	meter := filepath.Join(t.TempDir(), "meter")
+	runCommand(t, ".", "go", "build", "-o", meter, "./testdata/meter")
+	return meter
+}
+
+// Opt in explicitly. Each sample starts a real CLI and transfers a complete
+// snapshot. Keep the large fixtures out of normal acceptance.
 func TestStateSize(t *testing.T) {
 	if os.Getenv("TF_STATE_BENCH") != "1" {
 		t.Skip("set TF_STATE_BENCH=1 to measure Git state operations")
 	}
 	hcl, _ := terraformFixture(t)
-	meter := filepath.Join(t.TempDir(), "meter")
-	runCommand(t, ".", "go", "build", "-o", meter, "./testdata/meter")
+	meter := buildMeter(t)
 	for _, size := range []int{64 << 10, 1 << 20, 8 << 20} {
 		for _, mode := range []string{"encrypted", "plaintext"} {
 			t.Run(fmt.Sprintf("%s/%d", mode, size), func(t *testing.T) {
@@ -77,12 +83,56 @@ func traffic(t *testing.T, path string) (sent, received int64) {
 	return
 }
 
-func measureState(t *testing.T, hcl []byte, meter, mode string, size int) {
-	remote := repository(t)
+func meterTransport(t *testing.T, meter string) string {
+	t.Helper()
 	// Keep the original transport's checks and local upload/receive-pack.
 	t.Setenv("GIT_SSH_COMMAND", fmt.Sprintf("%q %s", meter, os.Getenv("GIT_SSH_COMMAND")))
 	log := filepath.Join(t.TempDir(), "traffic")
 	t.Setenv("TEST_TRAFFIC", log)
+	return log
+}
+
+// Measure bytes on the real Git transport so this also catches a full
+// download through a different Git command. Use an incompressible fixture.
+func TestSnapshotDownloads(t *testing.T) {
+	meter := buildMeter(t)
+	raw := make([]byte, 64<<10)
+	rand.NewChaCha8([32]byte{}).Read(raw)
+	payload := string(raw)
+	for _, mode := range []string{"encrypted", "plaintext"} {
+		t.Run(mode, func(t *testing.T) {
+			repository(t)
+			s := plainStore("state/demo")
+			if mode == "encrypted" {
+				s = store(identity(t), "state/demo")
+			}
+			id := acquire(t, s)
+			update(t, s, payload, false)
+			release(t, s, id, false)
+			log := meterTransport(t, meter)
+			id = acquire(t, s)
+			_, initial := traffic(t, log)
+			read(t, s, payload)
+			for _, suffix := range []string{"a", "b"} {
+				update(t, s, payload+suffix, false)
+				read(t, s, payload+suffix)
+			}
+			release(t, s, id, false)
+			_, total := traffic(t, log)
+			if initial < int64(len(raw)) || total >= 2*int64(len(raw)) {
+				t.Fatalf("received %d bytes on acquisition and %d more while locked", initial, total-initial)
+			}
+			read(t, s, payload+"b")
+			if _, next := traffic(t, log); next-total < int64(len(raw)) {
+				t.Fatal("unlocked read did not fetch its own snapshot")
+			}
+		})
+	}
+}
+
+func measureState(t *testing.T, hcl []byte, meter, mode string, size int) {
+	remote := repository(t)
+	log := meterTransport(t, meter)
 	var public string
 	blob := stateFile
 	if mode == "plaintext" {

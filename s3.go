@@ -67,7 +67,7 @@ func (s s3Source) read(ctx context.Context, client *s3.Client) ([]byte, error) {
 }
 
 func (s s3Source) importState(ctx context.Context, b branch, k keys) (string, error) {
-	dir, err := bareRepository(ctx)
+	dir, err := bareRepository(ctx, "")
 	if err != nil {
 		return "", err
 	}

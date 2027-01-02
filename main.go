@@ -16,7 +16,7 @@ import (
 // GoReleaser sets version from the release tag.
 var version = "0.1.0-dev"
 
-type gitProvider struct{}
+type gitProvider struct{ tempRoot string }
 
 var _ provider.ProviderWithStateStores = gitProvider{}
 
@@ -29,8 +29,8 @@ func (gitProvider) Configure(context.Context, provider.ConfigureRequest, *provid
 }
 func (gitProvider) Resources(context.Context) []func() resource.Resource       { return nil }
 func (gitProvider) DataSources(context.Context) []func() datasource.DataSource { return nil }
-func (gitProvider) StateStores(context.Context) []func() statestore.StateStore {
-	return []func() statestore.StateStore{func() statestore.StateStore { return &branchStore{} }}
+func (p gitProvider) StateStores(context.Context) []func() statestore.StateStore {
+	return []func() statestore.StateStore{func() statestore.StateStore { return &branchStore{tempRoot: p.tempRoot} }}
 }
 
 func main() {
@@ -44,9 +44,19 @@ func main() {
 			return
 		}
 	}
-	err := providerserver.Serve(context.Background(), func() provider.Provider { return gitProvider{} },
-		providerserver.ServeOpts{Address: "registry.terraform.io/tonypottera24/git"})
-	if err != nil {
+	if err := serve(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func serve() error {
+	// Terraform can stop the provider between RPCs without sending Unlock.
+	// Keep all its private repositories under one disposable process directory.
+	root, err := os.MkdirTemp("", "terraform-git-provider-")
+	if err != nil {
+		return fmt.Errorf("cannot create provider temporary directory")
+	}
+	defer os.RemoveAll(root)
+	return providerserver.Serve(context.Background(), func() provider.Provider { return gitProvider{tempRoot: root} },
+		providerserver.ServeOpts{Address: "registry.terraform.io/tonypottera24/git"})
 }

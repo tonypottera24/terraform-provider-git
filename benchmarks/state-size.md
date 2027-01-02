@@ -1,23 +1,82 @@
 # Git state size and repeated Terraform operations
 
-With an 8 MiB payload, an encrypted no-change plan received **24.03 MiB**
-from Git. It added only **580 B** to the remote object database. An apply
-that changed one numeric output received **32.04 MiB**, sent **8.01 MiB**
-and added **8.01 MiB**. A small configuration change can still require
-reading and publishing a large snapshot.
+With an 8 MiB encrypted payload, the source build received **8.01 MiB**
+for both a no-change plan and an apply that changed one numeric output.
+The [alpha.5 package](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.5)
+received **24.03 MiB** and **32.04 MiB** respectively. A write still sent
+**8.01 MiB** and added **8.01 MiB** to the remote Git object database.
 
-These are local measurements with the [alpha.5 package](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.5)
-on Linux amd64. Treat them as a starting point for measuring your own
-workload. They establish no maximum state size or hosted Git performance
-guarantee.
+These local Linux amd64 measurements cover both encryption modes. Each
+row shows the median time, Git traffic and remote object growth over
+five runs. Peak RSS is the highest single-process resident memory across
+those runs. Payload sizes exclude Terraform metadata and encryption
+overhead. Use the [method and limits](#method-and-limits) to compare the
+results with your workload.
 
-## Results
+## Downloads during one lock
 
-Each row summarizes five runs. Time, traffic and Git growth are medians.
-Peak RSS is the highest single-process resident memory reported across
-the five runs. Payload sizes exclude Terraform metadata and encryption
-overhead. The [60 individual samples](alpha.5-linux-amd64.csv) include
-exact byte counts, stored blob sizes, elapsed nanoseconds and commit counts.
+The source build [reuses Git objects](../store.go) while one client holds
+a lock. Each read, write and unlock still checks the remote branch tip.
+If it matches the last confirmed commit, the provider can read the tree
+locally and verify the snapshot and lock. A different tip, a missing
+branch or a failed remote check stops the operation.
+
+In a separate diagnostic run, we matched Terraform Core trace entries
+to Git transport byte counts for one encrypted 8 MiB apply. The table
+shows bytes received, including protocol messages. The plan followed
+the same sequence without the write.
+
+| Terraform operation | alpha.5 | Source build |
+| --- | ---: | ---: |
+| `LockState` | 8,399,105 B | 8,399,339 B |
+| `ReadStateBytes` | 8,399,009 B | 258 B |
+| `WriteStateBytes` | 8,399,318 B | 507 B |
+| `UnlockState` | 8,399,303 B | 507 B |
+
+## Source build results
+
+The [60 source samples](locked-objects-linux-amd64.csv) include exact
+byte counts, blob sizes, elapsed nanoseconds and commits. Each plan
+added two commits and left the serial unchanged. Each apply added three
+commits and advanced the serial. Across five plans and five applies at
+8 MiB, encrypted traffic in both directions totaled **120.16 MiB** and
+plaintext traffic totaled **60.65 MiB**. Remote growth was **40.04 MiB**
+and **30.97 MiB** respectively, the same as alpha.5 to two decimal places.
+
+Elapsed time varied between runs. The 64 KiB encrypted case took longer
+than the 1 MiB case in the full run. In a separate five-round check of
+the 64 KiB case, median plan and apply times were 0.249 s and 0.307 s for
+alpha.5 and 0.231 s and 0.264 s for the source build. The tables retain
+the original samples. Peak RSS rose for some plans. Lower download volume
+does not guarantee lower latency or memory use.
+
+### No-change plan
+
+| Payload | Mode | Seconds | Peak RSS | Received | Sent | Git growth |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | encrypted | 0.488 | 86.99 MiB | 69.83 KiB | 1.31 KiB | 580 B |
+| 64 KiB | plaintext | 0.247 | 84.80 MiB | 50.83 KiB | 1.29 KiB | 537 B |
+| 1 MiB | encrypted | 0.335 | 100.81 MiB | 1.01 MiB | 1.31 KiB | 578 B |
+| 1 MiB | plaintext | 0.476 | 104.61 MiB | 778.15 KiB | 1.29 KiB | 538 B |
+| 8 MiB | encrypted | 1.309 | 231.31 MiB | 8.01 MiB | 1.31 KiB | 579 B |
+| 8 MiB | plaintext | 1.173 | 226.90 MiB | 6.06 MiB | 1.29 KiB | 538 B |
+
+### Apply with one changed output
+
+| Payload | Mode | Seconds | Peak RSS | Received | Sent | Git growth |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | encrypted | 0.970 | 87.62 MiB | 70.31 KiB | 68.48 KiB | 67.65 KiB |
+| 64 KiB | plaintext | 0.271 | 85.99 MiB | 51.33 KiB | 1.85 KiB | 50.77 KiB |
+| 1 MiB | encrypted | 0.470 | 109.31 MiB | 1.01 MiB | 1.00 MiB | 1.00 MiB |
+| 1 MiB | plaintext | 0.603 | 110.21 MiB | 778.63 KiB | 1.89 KiB | 793.92 KiB |
+| 8 MiB | encrypted | 2.477 | 244.37 MiB | 8.01 MiB | 8.01 MiB | 8.01 MiB |
+| 8 MiB | plaintext | 1.960 | 248.60 MiB | 6.06 MiB | 2.08 KiB | 6.19 MiB |
+
+## Alpha.5 package results
+
+The [60 alpha.5 samples](alpha.5-linux-amd64.csv) provide the baseline.
+This version fetches the tip into a new temporary bare repository for
+each operation, including reads and unlocks within the same CLI command.
 
 ### No-change plan
 
@@ -55,17 +114,15 @@ for nearly identical plaintext blobs even when the destination
 [unpacks the push into loose objects](https://git-scm.com/docs/git-config).
 Re-encrypting the snapshot changes the ciphertext.
 
-The provider [fetches the tip](../git.go) into a temporary bare repository
-for each operation on the store. A single CLI command performs several
-such operations. Use the received column when estimating download volume.
-Use Git growth to assess storage before repository maintenance. Plaintext
-exposes all past state values to repository readers. Keep encryption
-enabled when those readers must not see state.
+Use the received column to estimate downloads and Git growth to assess
+storage before repository maintenance. Plaintext exposes all past state
+values to repository readers. Keep encryption enabled when those readers
+must not see state.
 
 ## Method and limits
 
 - [TestStateSize](../benchmark_linux_test.go) uses Terraform
-  `1.17.0-alpha20260827`, Git 2.53.0 and Go 1.26.8 for this run. Each
+  `1.17.0-alpha20260827`, Git 2.53.0 and Go 1.26.8 for both builds. Each
   size and mode uses a new bare Git repository, two checkouts and the
   built-in `terraform_data` resource. Encrypted cases use one temporary
   age identity.
@@ -113,7 +170,19 @@ head -n 1 benchmarks/alpha.5-linux-amd64.csv
 sed -n 's/.*: sample,//p' "$log"
 ```
 
-For a source build, unset `TF_ACC_RELEASE` and omit it from the command.
-Keep its results separate from the published archive. The benchmark
-uses disposable test data and requires no Git hosting account or cloud
-credentials. It is opt-in and runs outside normal CI.
+To measure your checkout, run the source build separately.
+
+```bash
+set -euo pipefail
+unset TF_ACC_RELEASE
+log=$(mktemp)
+TF_ACC=1 TF_STATE_BENCH=1 \
+  go test -count=1 -v -run '^TestStateSize$' -timeout 18m . | tee "$log"
+head -n 1 benchmarks/locked-objects-linux-amd64.csv
+sed -n 's/.*: sample,//p' "$log"
+```
+
+The benchmark uses disposable test data and requires no Git hosting
+account or cloud credentials. It runs outside normal CI. The smaller
+`TestSnapshotDownloads` test checks download volume across multiple
+checkpoints in the regular Linux test suite.
