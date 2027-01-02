@@ -16,6 +16,11 @@ import (
 // Install the source build or an exact release ZIP in a private CLI mirror.
 func terraformFixture(t *testing.T) ([]byte, string) {
 	t.Helper()
+	return installProvider(t, terraformMirror(t))
+}
+
+func terraformMirror(t *testing.T) string {
+	t.Helper()
 	if os.Getenv("TF_ACC") != "1" {
 		t.Skip("set TF_ACC=1 with the pinned Terraform alpha on PATH")
 	}
@@ -23,7 +28,14 @@ func terraformFixture(t *testing.T) ([]byte, string) {
 	t.Setenv("CHECKPOINT_DISABLE", "1")
 	dir := t.TempDir()
 	mirror := filepath.Join(dir, "mirror")
-	base := filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
+	rc := filepath.Join(dir, "terraform.rc")
+	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+filepath.ToSlash(mirror)+"\"\n }\n}\n", 0600)
+	t.Setenv("TF_CLI_CONFIG_FILE", rc)
+	return filepath.Join(mirror, "registry.terraform.io", "tonypottera24", "git")
+}
+
+func installProvider(t *testing.T, base string) ([]byte, string) {
+	t.Helper()
 	platform := runtime.GOOS + "_" + runtime.GOARCH
 	release := os.Getenv("TF_ACC_RELEASE")
 	pin := release
@@ -54,18 +66,17 @@ func terraformFixture(t *testing.T) ([]byte, string) {
 		}
 		t.Logf("testing release archive %s", name)
 	}
-	rc := filepath.Join(dir, "terraform.rc")
-	writeFile(t, rc, "provider_installation {\n filesystem_mirror {\n  path = \""+filepath.ToSlash(mirror)+"\"\n }\n}\n", 0600)
-	t.Setenv("TF_CLI_CONFIG_FILE", rc)
+	tool := filepath.Join(".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, executable)
+	return exampleConfig(t, pin), tool
+}
+
+func exampleConfig(t *testing.T, pin string) []byte {
+	t.Helper()
 	config, err := os.ReadFile("examples/basic/main.tf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if release != "" {
-		config = bytes.Replace(config, []byte(version), []byte(release), 1)
-	}
-	tool := filepath.Join(".terraform", "providers", "registry.terraform.io", "tonypottera24", "git", pin, platform, executable)
-	return config, tool
+	return bytes.Replace(config, []byte(version), []byte(pin), 1)
 }
 
 // Exercise the actual experimental protocol, including fresh provider instances

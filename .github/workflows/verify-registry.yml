@@ -10,6 +10,10 @@ on:
         description: Run the verified ZIPs on all six native platforms
         type: boolean
         default: false
+      upgrade_from:
+        description: Also run native tests and upgrade from an earlier alpha tag or previous
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -35,10 +39,10 @@ jobs:
       - name: Check signed release and install directly from the Registry
         env:
           TF_REGISTRY_TAG: ${{ inputs.tag }}
-          TF_REGISTRY_ARCHIVES: ${{ inputs.native && 'dist' || '' }}
+          TF_REGISTRY_ARCHIVES: ${{ (inputs.native || inputs.upgrade_from != '') && 'dist' || '' }}
         run: go test -count=1 -v -run '^TestRegistryPublication$' .
       - name: Share verified public ZIPs with native tests
-        if: inputs.native
+        if: inputs.native || inputs.upgrade_from != ''
         id: archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -50,9 +54,10 @@ jobs:
           if-no-files-found: error
 
   native:
-    if: inputs.native
+    if: inputs.native || inputs.upgrade_from != ''
     needs: verify
     uses: ./.github/workflows/platforms.yml
     with:
       tag: ${{ inputs.tag }}
       archives: ${{ needs.verify.outputs.archives }}
+      upgrade_from: ${{ inputs.upgrade_from }}
