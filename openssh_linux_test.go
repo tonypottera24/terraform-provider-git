@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,8 @@ func TestTerraformOpenSSH(t *testing.T) {
 			a := cliRoot(checkout(t, hcl, public))
 			a.run(t, "apply -auto-approve")
 			b := cliRoot(checkout(t, hcl, public))
+			// The contender uses a separate key even while the owner is running.
+			runCommand(t, string(b), "git", "remote", "set-url", "origin", "peer:state.git")
 			state := a.run(t, "state pull")
 			decodeSnapshot(t, state).resource(t, "example")
 			if b.run(t, "state pull") != state {
@@ -39,11 +42,35 @@ func TestTerraformOpenSSH(t *testing.T) {
 			}
 			checkLockedPlan(t, remote, string(a), string(b))
 
+			t.Run("read-only identity", func(t *testing.T) {
+				t.Setenv("TEST_SSH_ID", "reader")
+				checkDeniedLock(t, remote, a, state)
+			})
+			t.Run("protected branch", func(t *testing.T) {
+				hook := filepath.Join(remote, "hooks/pre-receive")
+				writeFile(t, hook, `#!/bin/sh
+while read -r old new ref; do
+  if [ "$ref" = refs/heads/state/demo ]; then
+    exit 1
+  fi
+done
+`, 0700)
+				t.Cleanup(func() {
+					if err := os.Remove(hook); err != nil {
+						t.Error(err)
+					}
+				})
+				// The same writer can still publish to a different branch.
+				runCommand(t, string(b), "git", "fetch", "origin", "refs/heads/state/demo")
+				runCommand(t, string(b), "git", "push", "origin", "FETCH_HEAD:refs/heads/state/other")
+				checkDeniedLock(t, remote, b, state)
+			})
+
 			before := runCommand(t, remote, "git", "for-each-ref")
 			tree := runCommand(t, remote, "git", "rev-parse", "state/demo^{tree}")
 			t.Run("untrusted client", func(t *testing.T) {
 				t.Setenv("TEST_SSH_ID", "unknown")
-				b.reject(t, "state pull", "check the SSH remote")
+				a.reject(t, "state pull", "check the SSH remote")
 			})
 			t.Run("untrusted host", func(t *testing.T) {
 				t.Setenv("TEST_SSH_HOSTS", "unknown_hosts")
@@ -63,6 +90,20 @@ func TestTerraformOpenSSH(t *testing.T) {
 			}
 			b.run(t, "plan -input=false -detailed-exitcode")
 		})
+	}
+}
+
+// Successful reads must not be mistaken for permission to publish a lock.
+func checkDeniedLock(t *testing.T, remote string, root cliRoot, state string) {
+	t.Helper()
+	before := runCommand(t, remote, "git", "for-each-ref")
+	if root.run(t, "state pull") != state {
+		t.Fatal("read changed the snapshot")
+	}
+	root.run(t, "plan -input=false -lock=false -detailed-exitcode")
+	root.reject(t, "plan -input=false -no-color", "was not confirmed")
+	if runCommand(t, remote, "git", "for-each-ref") != before {
+		t.Fatal("denied lock changed remote refs")
 	}
 }
 
@@ -98,9 +139,19 @@ func openSSH(t *testing.T, remote string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for _, key := range []string{"host", "client", "unknown"} {
+	for _, key := range []string{"host", "client", "peer", "reader", "unknown"} {
 		runCommand(t, dir, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", key)
 	}
+	// OpenSSH selects the forced command from the authenticated public key.
+	var authorized strings.Builder
+	for _, key := range []string{"client", "peer", "reader"} {
+		pub, err := os.ReadFile(filepath.Join(dir, key+".pub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&authorized, `restrict,command="/bin/sh \"$TEST_SSH_DIR/serve\" %s" %s`, key, pub)
+	}
+	writeFile(t, filepath.Join(dir, "authorized_keys"), authorized.String(), 0600)
 	host, err := os.ReadFile(filepath.Join(dir, "host.pub"))
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +164,11 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cd "$TEST_REMOTE"
 case "$SSH_ORIGINAL_COMMAND" in
   "git-upload-pack 'state.git'") exec git-upload-pack . ;;
-  "git-receive-pack 'state.git'") exec git-receive-pack . ;;
+  "git-receive-pack 'state.git'")
+    case "$1" in
+      client|peer) exec git-receive-pack . ;;
+      *) exit 1 ;;
+    esac ;;
   *) exit 1 ;;
 esac
 `, 0700)
@@ -121,23 +176,25 @@ esac
 	writeFile(t, conf, fmt.Sprintf(`HostKey "%s/host"
 AllowUsers %s
 AuthenticationMethods publickey
-AuthorizedKeysFile "%s/client.pub"
+AuthorizedKeysFile "%s/authorized_keys"
 # The parent of the private test directory can be the shared /tmp.
 StrictModes no
 DisableForwarding yes
 PermitTTY no
 PermitUserRC no
 SetEnv "TEST_REMOTE=%s" "TEST_SSH_DIR=%s"
-ForceCommand /bin/sh "$TEST_SSH_DIR/serve"
 `, dir, account.Username, dir, remote, dir), 0600)
 	addr := serveOpenSSH(t, conf, remote)
 	writeFile(t, filepath.Join(dir, "config"), fmt.Sprintf(`Host fixture
+  IdentityFile "${TEST_SSH_DIR}/${TEST_SSH_ID}"
+Host peer
+  IdentityFile "${TEST_SSH_DIR}/peer"
+Host fixture peer
   HostName 127.0.0.1
   Port %d
   HostKeyAlias fixture
   StrictHostKeyChecking yes
   UserKnownHostsFile "${TEST_SSH_DIR}/${TEST_SSH_HOSTS}"
-  IdentityFile "${TEST_SSH_DIR}/${TEST_SSH_ID}"
   GlobalKnownHostsFile /dev/null
   IdentityAgent none
   IdentitiesOnly yes

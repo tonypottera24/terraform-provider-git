@@ -235,12 +235,19 @@ Terraform protocol tests. The separately built provider used by the Terraform
 CLI runs outside that measurement. Failures in either suite fail the job.
 
 Tests use disposable Git repositories and synthetic identities. Most tests
-run Git's upload and receive programs directly. On Linux,
-`TestTerraformOpenSSH` starts OpenSSH on loopback with temporary host and
-client keys. It tests host and client authentication, state sharing, lock
-contention, and disconnects before and after Git updates the branch in both
-encryption modes. You don't need a running SSH service or a hosted repository.
-An in-process S3 fixture tests import without cloud credentials.
+run Git's upload and receive programs directly. An in-process S3 fixture tests
+import without cloud credentials.
+
+The [Test workflow](.github/workflows/test.yml) runs `TestTerraformOpenSSH`
+on the Linux runner for pull requests, pushes to `main`, and release builds.
+The test starts OpenSSH on loopback with temporary keys. It needs no hosted
+state repository, persistent SSH keys, or running SSH service.
+
+In both encryption modes, two writers use separate SSH keys to contend for
+a lock. A read-only client can pull state but cannot publish a lock. A Git
+`pre-receive` hook rejects updates to the state branch while allowing a push
+to another branch. The suite also checks host and client authentication and
+disconnects before and after Git updates the branch.
 
 When changing the Terraform pin, provider SDKs or release package, compare
 `terraform -help`, `terraform state -help`, `terraform workspace -help` and
