@@ -65,19 +65,14 @@ output "state_ref" {
   value = provider::git::branch_ref("state/demo")
 }
 `)...)
-	checkout := func(t *testing.T, hcl []byte, publicKeys string) string {
-		t.Helper()
-		wd := t.TempDir()
-		runCommand(t, wd, "git", "init", "-q")
-		runCommand(t, wd, "git", "remote", "add", "origin", testURL)
-		writeFile(t, filepath.Join(wd, "main.tf"), string(hcl), 0600)
-		if publicKeys != "" {
-			writeFile(t, filepath.Join(wd, recipientsFile), publicKeys, 0600)
-		}
-		runCommand(t, wd, "terraform", "init", "-input=false", "-no-color")
-		return wd
-	}
 	publicKeys := recipients(key, teammate)
+	t.Run("native encrypted", func(t *testing.T) {
+		checkNativeCLI(t, config, publicKeys, func() *branchStore { return store(teammate, "state/demo", key) })
+	})
+	t.Run("native plaintext", func(t *testing.T) {
+		t.Setenv(keyEnv, "invalid")
+		checkNativeCLI(t, plaintextConfig(config), "", func() *branchStore { return plainStore("state/demo") })
+	})
 	a := checkout(t, config, publicKeys)
 	runCommand(t, a, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
 	runCommand(t, a, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
@@ -92,8 +87,6 @@ output "state_ref" {
 	t.Run("encrypted contention", func(t *testing.T) {
 		checkLockedPlan(t, remote, a, b)
 	})
-	abandoned := acquire(t, store(key, "state/demo", teammate))
-	runCommand(t, b, "terraform", "force-unlock", "-force", abandoned)
 	runCommand(t, b, "terraform", "plan", "-input=false", "-detailed-exitcode", "-no-color")
 	if got := runCommand(t, remote, "git", "ls-tree", "--name-only", "state/demo"); got != recipientsFile+"\n"+stateFile {
 		t.Fatalf("unexpected state tree: %s", got)
@@ -145,18 +138,14 @@ output "state_ref" {
 		// No recipients file. A broken local age setting must be irrelevant.
 		remote := repository(t)
 		t.Setenv(keyEnv, "invalid")
-		plaintext := func(hcl []byte) []byte {
-			return bytes.Replace(hcl, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
-    encrypt = false`), 1)
-		}
-		first := checkout(t, plaintext(config), "")
+		first := checkout(t, plaintextConfig(config), "")
 		runCommand(t, first, "terraform", "plan", "-input=false", "-no-color", "-out=saved.tfplan")
 		runCommand(t, first, "terraform", "apply", "-input=false", "-no-color", "saved.tfplan")
 		saved := runCommand(t, first, "terraform", "state", "pull")
 		if got := runCommand(t, remote, "git", "show", "state/demo:"+plainStateFile); got != saved {
 			t.Fatal("Git does not contain the Terraform snapshot")
 		}
-		second := checkout(t, plaintext(guarded), "")
+		second := checkout(t, plaintextConfig(guarded), "")
 		if got := runCommand(t, second, "terraform", "state", "pull"); got != saved {
 			t.Fatal("second checkout did not read the same state")
 		}
@@ -169,6 +158,30 @@ output "state_ref" {
 			t.Fatal("expected a plaintext diagnosis without state content")
 		}
 	})
+}
+
+func plaintextConfig(hcl []byte) []byte {
+	return bytes.Replace(hcl, []byte(`branch = "state/demo"`), []byte(`branch = "state/demo"
+    encrypt = false`), 1)
+}
+
+func writeRoot(t *testing.T, hcl []byte, publicKeys string) string {
+	t.Helper()
+	wd := t.TempDir()
+	runCommand(t, wd, "git", "init", "-q")
+	runCommand(t, wd, "git", "remote", "add", "origin", testURL)
+	writeFile(t, filepath.Join(wd, "main.tf"), string(hcl), 0600)
+	if publicKeys != "" {
+		writeFile(t, filepath.Join(wd, recipientsFile), publicKeys, 0600)
+	}
+	return wd
+}
+
+func checkout(t *testing.T, hcl []byte, publicKeys string) string {
+	t.Helper()
+	wd := writeRoot(t, hcl, publicKeys)
+	runCommand(t, wd, "terraform", "init", "-input=false", "-no-color")
+	return wd
 }
 
 // Keep a real apply at its approval prompt. Both early failure on the pinned

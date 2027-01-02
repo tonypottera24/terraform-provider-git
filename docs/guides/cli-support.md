@@ -1,0 +1,96 @@
+---
+page_title: "Terraform CLI support"
+---
+
+# Terraform CLI support
+
+Use Terraform `1.17.0-alpha20260827` with
+`TF_ENABLE_PLUGGABLE_STATE_STORAGE=1`. These results cover the Linux amd64
+[0.1.0-alpha.5 package](https://github.com/tonypottera24/terraform-provider-git/releases/tag/v0.1.0-alpha.5)
+and a source build with the same provider implementation. Both used the
+`default` workspace, disposable Git repositories and `terraform_data`.
+Each result applies to **both** default age encryption and `encrypt = false`.
+
+**Keep locking enabled.** A write with `-lock=false` can leave real resources
+ahead of the saved state. **Do not use native migration to populate a new
+Git branch** on this Terraform build.
+
+The tables list the tested forms of each `terraform` command. A pass covers
+only the indicated operation. The
+[CLI tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/native_cli_test.go)
+and [workflow tests](https://github.com/tonypottera24/terraform-provider-git/blob/main/terraform_test.go)
+check both successful operations and expected failures. We checked version
+changes, local backups and a successful resource query in separate manual
+drills.
+
+## Initialization and migration
+
+| Command | Result | Scope |
+| --- | --- | --- |
+| `init`, `init -reconfigure` | Pass | Initialize a fresh checkout or reuse the same branch. Reconfiguring alone does not copy state. |
+| `init -migrate-state` | Limited | Succeeds with unchanged settings. Changing branches requires a separate migration or reconfiguration. |
+| `init -upgrade` | Limited | Works with the existing pin. Changing the state provider version directs you to `state migrate -upgrade`. |
+| `state migrate` from Git to local | Pass | Copies the snapshot, including lineage and serial. Stop writers first. The source was read without a Git lock and the local copy is plaintext. |
+| `state migrate` from local or another Git branch into new Git state | Blocked | The CLI attempts a write without acquiring the destination lock. The provider rejects it. The source stays intact and the destination branch is absent. [Issue #17](https://github.com/tonypottera24/terraform-provider-git/issues/17) |
+| `state migrate -upgrade` | Limited | Reusing an identical snapshot on the same branch succeeds. Copying into a new Git branch hits the same lock failure. |
+
+In a separate upgrade drill, switching from `0.1.0-alpha.5` to the local
+`0.1.0-dev` build on the same branch preserved the pulled state and produced
+a no-change plan. This used separate source and destination dependency lock
+files. No state write was needed. This does not verify a format change.
+For a one-time S3 copy, see [Import state from S3](import-s3.md).
+
+## Plans and resource changes
+
+| Command | Result | Scope |
+| --- | --- | --- |
+| `plan`, `apply` | Pass | Direct apply, saved plan, no-change plan and stale plan rejection after a state edit. |
+| `plan -target`, `plan -replace`, `plan -destroy` | Pass | Plan creation only. Inspect proposed replacements and deletions before applying. |
+| `plan -refresh-only`, `apply -refresh-only`, `refresh` | Pass | The no-drift fixture preserved the snapshot. |
+| `import`, `taint`, `untaint`, `destroy` | Pass | A second checkout saw the imported ID, taint changes and the final empty state. |
+| `plan -lock-timeout`, `apply -lock-timeout` | Limited | A busy lock can fail immediately. The holder keeps its lock. [Issue #8](https://github.com/tonypottera24/terraform-provider-git/issues/8) |
+| `plan -lock=false`, `apply -lock=false` | Unsafe for writes | An unlocked plan can read. An unlocked apply created test resources, failed to persist and left a local `errored.tfstate`. Secure that file and reconcile actual resources before retrying. |
+| `force-unlock` | Pass | A matching ID clears an abandoned lock. Wrong and stale IDs leave the current lock intact. Confirm the holder has stopped first. |
+
+## State inspection and edits
+
+| Command | Result | Scope |
+| --- | --- | --- |
+| `state list`, `state show` | Pass | List addresses, filter by address and inspect the selected instance. |
+| `state identities -json` | Pass | Without a stored identity the CLI returned an empty object. A separate snapshot with a synthetic identity returned the expected ID with and without an address filter. |
+| `state pull` | Pass | Reads an existing snapshot or returns empty state for a new unguarded branch. An unavailable remote or malformed snapshot fails. Output contains plaintext. |
+| `state push` | Pass | Standard input with matching lineage and a newer serial succeeds. Stale serial, unrelated lineage and an active lock are rejected. |
+| `state mv`, `state rm` | Pass | Move or remove a binding while preserving an unrelated resource. |
+| `state replace-provider` | Pass | Rewrite a provider address and restore it. This tests address changes only. |
+| `workspace list`, `workspace show`, `workspace select default` | Pass | One workspace per state branch. |
+| `workspace new`, named `workspace select`, `workspace delete` | Restricted | Named workspaces and workspace deletion are unavailable. Use a separate state branch for another root. |
+
+**Before editing state**, record the branch tip and retain the keys for that
+revision. In the backup drill, `state mv`, `state rm` and
+`state replace-provider` preserved Git history but left no timestamped
+local backup. The file `.terraform/terraform.tfstate` holds configuration
+metadata. See [backup behavior](https://github.com/tonypottera24/terraform-provider-git/issues/18)
+and [historical recovery](https://github.com/tonypottera24/terraform-provider-git/issues/9).
+An ordinary `state push` checks lineage and serial but cannot pin a reviewed
+Git commit. Avoid `-force` for routine recovery.
+
+## Other CLI commands
+
+| Command | Result | Scope |
+| --- | --- | --- |
+| `output`, `show` | Pass | `output` returned default, raw and JSON values. `show` displayed current state and saved plans in text and JSON. |
+| `console`, `providers`, `providers schema -json`, `graph` | Pass | Reads work with the configured store. These commands failed when the state remote was unavailable. |
+| `validate`, `test` | Independent in this fixture | Configuration validation and a plan-only test succeeded with the state remote unavailable. |
+| `query` | Pass | A manual query returned the expected resource without changing Git refs. CI checks the errors for an unavailable remote and for a configuration with no resources to query. |
+
+For the successful query we used Terraform's
+[test provider](https://github.com/hashicorp/terraform/tree/ff79b3b490ca06ec4acc0003212f46a0e89c9008/internal/provider-simple-v6)
+and [list block](https://github.com/hashicorp/terraform/blob/ff79b3b490ca06ec4acc0003212f46a0e89c9008/internal/command/e2etest/testdata/query-provider/main.tfquery.hcl)
+from a local mirror. The query returned `static_id`.
+
+Local formatting, module and plugin distribution, version information,
+authentication and HCP operations are outside this state store matrix.
+The provider's management commands, such as `doctor` and `import-s3`,
+are separate from Terraform's native CLI. See the
+[coverage tracker](https://github.com/tonypottera24/terraform-provider-git/issues/16)
+for the inventory and follow-up work.

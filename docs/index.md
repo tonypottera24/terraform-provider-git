@@ -11,6 +11,10 @@ requires [Terraform 1.17.0-alpha20260827](https://releases.hashicorp.com/terrafo
 and the [pluggable storage experiment](https://developer.hashicorp.com/terraform/plugin/framework/state-stores/implementation).
 The Terraform 1.17.3 stable CLI cannot parse the block.
 
+Check [Terraform CLI support](guides/cli-support.md) before editing or
+migrating state. The guide covers encrypted and plaintext branches, lock
+behavior and local backup limitations.
+
 ## Moving from S3
 
 [Compare Git and S3](guides/compare-s3.md) to check your workspace, locking

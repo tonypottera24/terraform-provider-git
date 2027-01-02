@@ -10,6 +10,10 @@ The tested CLI is [1.17.0-alpha20260827](https://releases.hashicorp.com/terrafor
 Terraform 1.17.3 stable cannot load this block. The development build is
 installed locally from source.
 
+See [Terraform CLI support](docs/guides/cli-support.md) for the tested
+commands, flags and limitations in both encryption modes. In particular,
+the pinned CLI cannot migrate state **into** a new Git branch.
+
 ```hcl
 terraform {
   required_providers {
@@ -171,6 +175,10 @@ A plan that acquires a lock adds commits even if no resources change.
 
 ## Recovery
 
+Record the full branch tip before editing state. With this CLI, `state mv`,
+`state rm` and `state replace-provider` retained Git history but produced no
+timestamped local backup in our tests. Keep the keys for older snapshots.
+
 Leave Terraform locking enabled. A lock conflict can fail immediately
 even with `-lock-timeout` on the pinned Terraform alpha. An apply with
 `-lock=false` can change real resources before the provider rejects the
@@ -204,6 +212,13 @@ CLI runs outside that measurement. Failures in either suite fail the job.
 Tests use disposable local Git repositories, synthetic identities and a
 transport shim that runs Git's upload and receive programs locally.
 An in-process S3 fixture tests import without cloud credentials.
+
+When changing the Terraform pin, provider SDKs or release package, compare
+`terraform -help`, `terraform state -help`, `terraform workspace -help` and
+`terraform providers -help` with the [CLI matrix](docs/guides/cli-support.md).
+Run `TestTerraform` in both modes and update the relevant rows and linked
+issues. Record source and release ZIP results separately. Distinguish
+expected rejections from successful operations.
 
 ## Publishing an alpha
 
