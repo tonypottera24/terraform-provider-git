@@ -59,7 +59,8 @@ For a one-time S3 copy, see [Import state from S3](import-s3.md).
 | `state list`, `state show` | Pass | List addresses, filter by address and inspect the selected instance. |
 | `state identities -json` | Pass | Without a stored identity the CLI returned an empty object. A separate snapshot with a synthetic identity returned the expected ID with and without an address filter. |
 | `state pull` | Pass | Reads an existing snapshot or returns empty state for a new unguarded branch. An unavailable remote or malformed snapshot fails. Output contains plaintext. |
-| `state push` | Pass | Standard input with matching lineage and a newer serial succeeds. Stale serial, unrelated lineage and an active lock are rejected. |
+| `state push` to an existing snapshot | Pass | Standard input with matching lineage and a newer serial succeeds. Stale serial, unrelated lineage and an active lock are rejected for a populated destination. |
+| `state push` to a new branch | Limited | Terraform accepted the copy and preserved resource IDs and outputs, but assigned a new lineage and reset the serial from 2 to 1. Repeating the same push failed the lineage check. [Issue #20](https://github.com/tonypottera24/terraform-provider-git/issues/20) |
 | `state mv`, `state rm` | Pass | Move or remove a binding while preserving an unrelated resource. |
 | `state replace-provider` | Pass | Rewrite a provider address and restore it. This tests address changes only. |
 | `workspace list`, `workspace show`, `workspace select default` | Pass | One workspace per state branch. |
@@ -71,8 +72,18 @@ revision. In the backup drill, `state mv`, `state rm` and
 local backup. The file `.terraform/terraform.tfstate` holds configuration
 metadata. See [backup behavior](https://github.com/tonypottera24/terraform-provider-git/issues/18)
 and [historical recovery](https://github.com/tonypottera24/terraform-provider-git/issues/9).
-An ordinary `state push` checks lineage and serial but cannot pin a reviewed
-Git commit. Avoid `-force` for routine recovery.
+An ordinary `state push` cannot pin a reviewed Git commit. Avoid `-force`
+for routine recovery.
+
+### First push to a new branch
+
+On the pinned CLI, a successful first push does not establish that the
+destination belongs to the same state history. Keep writers paused and
+compare the source with a fresh `state pull` from the destination. Check
+`lineage` and `serial` alongside resource IDs and outputs. Protect both
+snapshots as plaintext. If the metadata differs, keep the source authoritative
+and investigate before proceeding. For a reviewed S3 snapshot, use the
+[read-only S3 importer](import-s3.md) to copy the original bytes.
 
 ## Other CLI commands
 

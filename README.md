@@ -12,7 +12,8 @@ installed locally from source.
 
 See [Terraform CLI support](docs/guides/cli-support.md) for the tested
 commands, flags and limitations in both encryption modes. In particular,
-the pinned CLI cannot migrate state **into** a new Git branch.
+the pinned CLI cannot migrate state **into** a new Git branch. A first
+`state push` to a new branch can change the lineage and reset the serial.
 
 ```hcl
 terraform {
